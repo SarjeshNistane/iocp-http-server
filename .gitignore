@@ -1,0 +1,40 @@
+# Build artifacts
+/build/
+out/
+CMakeUserPresets.json
+
+# IDE / Editor
+.vscode/
+.vs/
+*.suo
+*.user
+*.sln.docstates
+
+# Tooling / Temp
+.taste-skill/
+.planning/
+
+# Node (frontend dependencies)
+node_modules/
+
+# Generated frontend bundle — build output of frontend/ (Vite), do not edit.
+# Regenerate with: npm --prefix frontend run build
+/web/index.html
+/web/app.css
+/web/app.js
+/web/favicon.svg
+
+# Python
+__pycache__/
+*.py[cod]
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Agent / local tooling
+.claude/
+.gemini/
+ececution.txt
+PRODUCT.md
+skills-lock.json

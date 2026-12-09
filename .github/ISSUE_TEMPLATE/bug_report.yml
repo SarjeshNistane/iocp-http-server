@@ -1,0 +1,33 @@
+name: Bug report
+description: Something isn't working as expected
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, and what you expected instead.
+      placeholder: Expected... / Got...
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Reproduction
+      description: Exact steps, ideally the curl command that triggers it.
+      placeholder: |
+        1. Run .\build\Release\http_server.exe
+        2. curl -i http://127.0.0.1:8080/health
+        3. ...
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Environment
+      description: "OS version, compiler (MSVC/MinGW) + CMake version, browser if UI-related."
+      placeholder: Windows 11 · MSVC 2022 · CMake 3.30
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Logs / output
+      render: shell
