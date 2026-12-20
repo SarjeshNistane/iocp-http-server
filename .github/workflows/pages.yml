@@ -17,13 +17,11 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    name: Build Pages artifact
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -45,11 +43,29 @@ jobs:
           npm ci
           npm run build
 
-      - name: Upload web/ artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Verify production output
+        run: |
+          test -f web/index.html || (echo "ERROR: web/index.html missing" && exit 1)
+          test -f web/app.js || (echo "ERROR: web/app.js missing" && exit 1)
+          test -f web/app.css || (echo "ERROR: web/app.css missing" && exit 1)
+          ls -la web/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
         with:
+          name: github-pages
           path: web
 
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages

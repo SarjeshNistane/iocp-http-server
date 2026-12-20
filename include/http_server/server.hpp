@@ -36,6 +36,8 @@ struct ServerConfig
     std::uint64_t header_timeout_ms{10000};
     std::uint64_t body_timeout_ms{30000};
     std::uint64_t timeout_sweep_interval_ms{250};
+    std::uint64_t shutdown_grace_ms{5000};
+    std::size_t max_queued_output_bytes{2 * 1024 * 1024};
     HttpParserLimits parser_limits{};
 };
 
@@ -112,6 +114,7 @@ public:
     std::error_code run();
     std::error_code stop();
     void request_stop() noexcept;
+    void set_streaming_handler(Connection::StreamingHandler handler);
 
     std::uint16_t port() const noexcept;
     std::size_t active_connection_count() const noexcept;
@@ -139,6 +142,7 @@ private:
     IoContext io_context_;
     ServerConfig config_;
     Connection::RequestHandler request_handler_;
+    Connection::StreamingHandler streaming_handler_;
     std::unique_ptr<TaskExecutor> task_executor_;
     HANDLE shutdown_event_{nullptr};
     SOCKET listener_socket_{INVALID_SOCKET};

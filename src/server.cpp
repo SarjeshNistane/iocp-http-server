@@ -337,7 +337,7 @@ std::error_code Server::stop()
 
     if (task_executor_)
     {
-        task_executor_->stop(false);
+        task_executor_->stop(false, std::chrono::milliseconds(config_.shutdown_grace_ms));
     }
 
     while (io_context_.pending_operations() != 0)
@@ -372,6 +372,16 @@ void Server::request_stop() noexcept
     {
         SetEvent(shutdown_event_);
     }
+}
+
+void Server::set_streaming_handler(Connection::StreamingHandler handler)
+{
+    std::lock_guard lock(lifecycle_mutex_);
+    if (started_)
+    {
+        throw std::logic_error("set_streaming_handler must be called before Server::start().");
+    }
+    streaming_handler_ = std::move(handler);
 }
 
 std::uint16_t Server::port() const noexcept
@@ -701,6 +711,7 @@ void Server::handle_accept(IoOperation& operation, std::error_code error)
         };
         ConnectionLimits conn_limits;
         conn_limits.max_pending_requests = config_.max_pending_requests_per_connection;
+        conn_limits.max_queued_output_bytes = config_.max_queued_output_bytes;
         connection = Connection::create(
             io_context_,
             accepted_socket.release(),
@@ -712,7 +723,8 @@ void Server::handle_accept(IoOperation& operation, std::error_code error)
                 record_request(request, response, duration_us);
             },
             task_executor_.get(),
-            conn_limits);
+            conn_limits,
+            streaming_handler_);
     }
     catch (const std::exception& exception)
     {

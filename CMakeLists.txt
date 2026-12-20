@@ -14,6 +14,7 @@ add_library(http_server_lib STATIC
     src/io_context.cpp
     src/socket_ops.cpp
     src/task_executor.cpp
+    src/streaming.cpp
     src/connection.cpp
     src/buffer.cpp
     src/http_parser.cpp
@@ -90,6 +91,10 @@ if(BUILD_TESTING)
     add_executable(test_concurrency_stress tests/test_concurrency_stress.cpp)
     target_link_libraries(test_concurrency_stress PRIVATE http_server_lib)
     add_test(NAME concurrency_stress COMMAND test_concurrency_stress)
+
+    add_executable(test_streaming tests/test_streaming.cpp)
+    target_link_libraries(test_streaming PRIVATE http_server_lib)
+    add_test(NAME response_streaming COMMAND test_streaming)
 endif()
 
 if(MSVC)
@@ -103,6 +108,7 @@ if(MSVC)
         target_compile_options(test_http_fuzz PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(test_server PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(test_concurrency_stress PRIVATE /W4 /permissive- /EHsc)
+        target_compile_options(test_streaming PRIVATE /W4 /permissive- /EHsc)
     endif()
 else()
     target_compile_options(http_server_lib PRIVATE -Wall -Wextra -Wpedantic)
@@ -115,5 +121,6 @@ else()
         target_compile_options(test_http_fuzz PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(test_server PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(test_concurrency_stress PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(test_streaming PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()

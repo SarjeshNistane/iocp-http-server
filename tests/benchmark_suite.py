@@ -36,6 +36,7 @@ SCENARIOS: dict[str, dict[str, Any]] = {
     "churn": {"method": "GET", "path": "/health", "connections": 16, "keep_alive": False, "payload_bytes": 0, "description": "Connection-churn workload (Connection: close per request)"},
     "post-small": {"method": "POST", "path": "/echo", "connections": 16, "keep_alive": True, "payload_bytes": 128, "description": "Concurrent POST /echo (128 B body)"},
     "post-large": {"method": "POST", "path": "/echo", "connections": 8, "keep_alive": True, "payload_bytes": 16384, "description": "Concurrent POST /echo (16 KiB body)"},
+    "chunked-post": {"method": "POST", "path": "/echo", "connections": 8, "keep_alive": True, "payload_bytes": 1024, "chunked": True, "description": "Concurrent chunked POST /echo (1 KiB body)"},
 }
 
 
@@ -63,6 +64,7 @@ class ScenarioResult:
     p90_ms: float | None = None
     p95_ms: float | None = None
     p99_ms: float | None = None
+    p999_ms: float | None = None
     max_ms: float | None = None
     status_counts: dict[str, int] = field(default_factory=dict)
     error_examples: list[str] = field(default_factory=list)
@@ -75,7 +77,14 @@ def percentile(ordered: list[float], p: float) -> float | None:
     return round(ordered[idx], 4)
 
 
-def build_request(host_header: str, method: str, path: str, keep_alive: bool, payload: bytes) -> bytes:
+def build_request(
+    host_header: str,
+    method: str,
+    path: str,
+    keep_alive: bool,
+    payload: bytes,
+    chunked: bool = False,
+) -> bytes:
     conn = "keep-alive" if keep_alive else "close"
     lines = [
         f"{method} {path} HTTP/1.1",
@@ -84,6 +93,10 @@ def build_request(host_header: str, method: str, path: str, keep_alive: bool, pa
     ]
     if method == "POST":
         lines.append("Content-Type: application/octet-stream")
+        if chunked:
+            lines.append("Transfer-Encoding: chunked")
+            body = f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n0\r\n\r\n"
+            return ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + body
         lines.append(f"Content-Length: {len(payload)}")
     head = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
     return head + payload if method == "POST" else head
@@ -143,9 +156,10 @@ async def run_scenario_once(
     method = str(cfg["method"])
     path = str(cfg["path"])
     payload_bytes = int(cfg["payload_bytes"])
+    chunked = bool(cfg.get("chunked", False))
     payload = (b"x" * payload_bytes) if payload_bytes > 0 else b""
     host_header = f"{host}:{port}" if port not in (80, 443) else host
-    req_bytes = build_request(host_header, method, path, keep_alive, payload)
+    req_bytes = build_request(host_header, method, path, keep_alive, payload, chunked=chunked)
 
     res = ScenarioResult(
         scenario=name,
@@ -252,6 +266,7 @@ async def run_scenario_once(
         res.p90_ms = percentile(ordered, 0.90)
         res.p95_ms = percentile(ordered, 0.95)
         res.p99_ms = percentile(ordered, 0.99)
+        res.p999_ms = percentile(ordered, 0.999)
     return res
 
 
@@ -306,16 +321,32 @@ def render_markdown(report: dict[str, Any]) -> str:
         "",
         "## Results",
         "",
-        "| Scenario | Conns | Keep-Alive | Payload | RPS | Avg ms | p50 ms | p95 ms | p99 ms | Errors |",
-        "|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Scenario | Conns | Keep-Alive | Payload | RPS | Avg ms | p50 ms | p95 ms | p99 ms | p999 ms | Errors |",
+        "|---|---:|:---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in report["results"]:
         lines.append(
             f"| {r['scenario']} | {r['connections']} | {'yes' if r['keep_alive'] else 'no'} "
             f"| {r['payload_bytes']} B | {r['rps']:.1f} | {r['avg_ms'] or 0:.2f} "
             f"| {r['p50_ms'] or 0:.2f} | {r['p95_ms'] or 0:.2f} | {r['p99_ms'] or 0:.2f} "
-            f"| {r['failed']} |"
+            f"| {r['p999_ms'] or 0:.2f} | {r['failed']} |"
         )
+    before = report.get("server_status_before")
+    after = report.get("server_status_after")
+    if isinstance(before, dict) and isinstance(after, dict):
+        bp = before.get("process") or {}
+        ap = after.get("process") or {}
+        cpu_delta = ap.get("cpuTimeMs", 0) - bp.get("cpuTimeMs", 0)
+        ws_mb = ap.get("workingSetBytes", 0) / (1024 * 1024)
+        peak_mb = ap.get("peakWorkingSetBytes", 0) / (1024 * 1024)
+        lines.extend([
+            "",
+            "## Server Process Resource Snapshot (`/api/status`)",
+            "",
+            f"- **CPU time consumed during benchmark:** {cpu_delta} ms",
+            f"- **Working set after benchmark:** {ws_mb:.2f} MiB (peak: {peak_mb:.2f} MiB)",
+            f"- **Threads / Handles:** {ap.get('threadCount', 'n/a')} / {ap.get('handleCount', 'n/a')}",
+        ])
     lines.extend([
         "",
         "## Notes",
@@ -377,7 +408,8 @@ def main() -> int:
             results.append(asdict(result))
             print(
                 f"  -> {result.succeeded} ok, {result.failed} err, "
-                f"{result.rps:.1f} rps, p50={result.p50_ms}ms, p95={result.p95_ms}ms, p99={result.p99_ms}ms"
+                f"{result.rps:.1f} rps, p50={result.p50_ms}ms, p95={result.p95_ms}ms, "
+                f"p99={result.p99_ms}ms, p999={result.p999_ms}ms"
             )
 
     status_after = fetch_server_status(args.host, args.port)

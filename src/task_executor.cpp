@@ -47,6 +47,18 @@ bool TaskExecutor::try_submit(Task task)
     {
         return false;
     }
+    return try_submit_cancellable([fn = std::move(task)](std::stop_token) mutable
+    {
+        fn();
+    });
+}
+
+bool TaskExecutor::try_submit_cancellable(CancellableTask task)
+{
+    if (!task)
+    {
+        return false;
+    }
 
     {
         std::lock_guard lock(mutex_);
@@ -62,7 +74,7 @@ bool TaskExecutor::try_submit(Task task)
     return true;
 }
 
-void TaskExecutor::stop(bool drain_queued)
+void TaskExecutor::stop(bool drain_queued, std::chrono::milliseconds grace_period)
 {
     std::vector<std::thread> to_join;
     std::deque<QueuedTask> dropped;
@@ -72,6 +84,7 @@ void TaskExecutor::stop(bool drain_queued)
         {
             stopping_ = true;
             drain_queued_ = drain_queued;
+            state_ = drain_queued ? ExecutorState::Draining : ExecutorState::Cancelling;
             if (!drain_queued_)
             {
                 dropped.swap(queue_);
@@ -80,6 +93,8 @@ void TaskExecutor::stop(bool drain_queued)
         to_join.swap(workers_);
     }
 
+    stop_source_.request_stop();
+
     if (!dropped.empty())
     {
         canceled_tasks_.fetch_add(dropped.size(), std::memory_order_relaxed);
@@ -87,6 +102,23 @@ void TaskExecutor::stop(bool drain_queued)
     dropped.clear();
 
     cv_.notify_all();
+
+    if (grace_period.count() > 0 && active_workers_.load(std::memory_order_acquire) > 0)
+    {
+        std::unique_lock lock(mutex_);
+        const bool drained = idle_cv_.wait_for(
+            lock,
+            grace_period,
+            [this] { return active_workers_.load(std::memory_order_acquire) == 0 && (drain_queued_ ? queue_.empty() : true); });
+        if (!drained)
+        {
+            shutdown_timed_out_ = true;
+            std::cerr << "TaskExecutor shutdown grace period (" << grace_period.count()
+                      << " ms) elapsed with " << active_workers_.load(std::memory_order_relaxed)
+                      << " active worker(s); waiting safely for join.\n";
+        }
+    }
+
     for (auto& worker : to_join)
     {
         if (worker.joinable())
@@ -94,6 +126,22 @@ void TaskExecutor::stop(bool drain_queued)
             worker.join();
         }
     }
+
+    {
+        std::lock_guard lock(mutex_);
+        state_ = ExecutorState::Stopped;
+    }
+}
+
+ExecutorState TaskExecutor::state() const noexcept
+{
+    std::lock_guard lock(mutex_);
+    return state_;
+}
+
+std::stop_token TaskExecutor::stop_token() const noexcept
+{
+    return stop_source_.get_token();
 }
 
 ExecutorSnapshot TaskExecutor::snapshot() const noexcept
@@ -108,7 +156,9 @@ ExecutorSnapshot TaskExecutor::snapshot() const noexcept
     snap.canceled_tasks = canceled_tasks_.load(std::memory_order_relaxed);
     {
         std::lock_guard lock(mutex_);
+        snap.state = state_;
         snap.queue_size = queue_.size();
+        snap.shutdown_timed_out = shutdown_timed_out_;
     }
     if (snap.completed_tasks > 0)
     {
@@ -130,6 +180,7 @@ std::size_t TaskExecutor::queue_capacity() const noexcept
 
 void TaskExecutor::worker_loop() noexcept
 {
+    const auto token = stop_source_.get_token();
     for (;;)
     {
         QueuedTask item;
@@ -157,7 +208,7 @@ void TaskExecutor::worker_loop() noexcept
         active_workers_.fetch_add(1, std::memory_order_acq_rel);
         try
         {
-            item.fn();
+            item.fn(token);
         }
         catch (const std::exception& exception)
         {
@@ -167,7 +218,11 @@ void TaskExecutor::worker_loop() noexcept
         {
             std::cerr << "TaskExecutor task threw an unknown exception.\n";
         }
-        active_workers_.fetch_sub(1, std::memory_order_acq_rel);
+        const auto remaining_active = active_workers_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (remaining_active == 0)
+        {
+            idle_cv_.notify_all();
+        }
 
         const auto duration_us = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::microseconds>(

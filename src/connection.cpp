@@ -135,7 +135,8 @@ Connection::Connection(
     CloseHandler close_handler,
     RequestObserver request_observer,
     TaskExecutor* task_executor,
-    ConnectionLimits connection_limits)
+    ConnectionLimits connection_limits,
+    StreamingHandler streaming_handler)
     : io_context_(io_context),
       socket_(socket),
       request_handler_(std::move(request_handler)),
@@ -143,6 +144,7 @@ Connection::Connection(
       request_observer_(std::move(request_observer)),
       task_executor_(task_executor),
       connection_limits_(connection_limits),
+      streaming_handler_(std::move(streaming_handler)),
       parser_(parser_limits),
       receive_buffer_(receive_buffer_limit, 16 * 1024),
       send_buffer_(send_buffer_limit, 4 * 1024)
@@ -246,7 +248,8 @@ std::shared_ptr<Connection> Connection::create(
     CloseHandler close_handler,
     RequestObserver request_observer,
     TaskExecutor* task_executor,
-    ConnectionLimits connection_limits)
+    ConnectionLimits connection_limits,
+    StreamingHandler streaming_handler)
 {
     SocketGuard socket_guard(socket);
     if (socket == INVALID_SOCKET || !request_handler)
@@ -263,7 +266,8 @@ std::shared_ptr<Connection> Connection::create(
             std::move(close_handler),
             std::move(request_observer),
             task_executor,
-            connection_limits));
+            connection_limits,
+            std::move(streaming_handler)));
     socket_guard.release();
 
     if (const auto error = io_context.associate_socket(socket))
@@ -344,6 +348,8 @@ void Connection::close(std::error_code reason) noexcept
             }
         }
     }
+    output_cv_.notify_all();
+    response_order_cv_.notify_all();
     if (close_handler_)
     {
         close_handler_(this);
@@ -440,6 +446,7 @@ void Connection::on_completion(
             update_activity();
             send_buffer_.consume(bytes_transferred);
             queued_output_bytes_ -= bytes_transferred;
+            output_cv_.notify_all();
             completion_error = start_send_locked();
             if (!completion_error && !send_pending_ && send_buffer_.empty()
                 && pending_output_.empty())
@@ -573,6 +580,95 @@ std::error_code Connection::queue_response(std::string_view response, bool close
     return start_send_locked();
 }
 
+std::error_code Connection::wait_for_output_capacity(std::size_t needed_bytes, std::stop_token token)
+{
+    if (needed_bytes > connection_limits_.max_queued_output_bytes)
+    {
+        return std::make_error_code(std::errc::message_size);
+    }
+
+    std::unique_lock lock(output_mutex_);
+    while (queued_output_bytes_ + needed_bytes > connection_limits_.max_queued_output_bytes)
+    {
+        if (is_closed() || token.stop_requested())
+        {
+            return std::make_error_code(std::errc::operation_canceled);
+        }
+        output_cv_.wait_for(lock, std::chrono::milliseconds(25));
+    }
+    if (is_closed() || token.stop_requested())
+    {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    return {};
+}
+
+std::error_code Connection::wait_for_response_turn(std::uint64_t sequence, std::stop_token token)
+{
+    std::unique_lock lock(response_order_mutex_);
+    while (next_response_seq_ != sequence)
+    {
+        if (is_closed() || close_scheduled_ || token.stop_requested())
+        {
+            return std::make_error_code(std::errc::operation_canceled);
+        }
+        response_order_cv_.wait_for(lock, std::chrono::milliseconds(25));
+    }
+    if (is_closed() || close_scheduled_ || token.stop_requested())
+    {
+        return std::make_error_code(std::errc::operation_canceled);
+    }
+    return {};
+}
+
+void Connection::advance_after_stream(std::uint64_t sequence, bool close_after_stream)
+{
+    std::vector<OrderedResponse> ready;
+    {
+        std::lock_guard lock(response_order_mutex_);
+        if (sequence == next_response_seq_)
+        {
+            ++next_response_seq_;
+        }
+        if (close_after_stream)
+        {
+            close_scheduled_ = true;
+            pending_responses_.clear();
+        }
+        else
+        {
+            while (!close_scheduled_)
+            {
+                const auto it = pending_responses_.find(next_response_seq_);
+                if (it == pending_responses_.end())
+                {
+                    break;
+                }
+                const bool should_close = it->second.close_after_send;
+                ready.push_back(std::move(it->second));
+                pending_responses_.erase(it);
+                ++next_response_seq_;
+                if (should_close)
+                {
+                    close_scheduled_ = true;
+                    pending_responses_.clear();
+                    break;
+                }
+            }
+        }
+    }
+    response_order_cv_.notify_all();
+    for (const auto& item : ready)
+    {
+        if (const auto err = queue_response(item.payload, item.close_after_send))
+        {
+            close(err);
+            return;
+        }
+        requests_served_.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void Connection::update_activity() noexcept
 {
     last_activity_steady_ms_.store(steady_now_ms(), std::memory_order_release);
@@ -647,6 +743,10 @@ std::error_code Connection::complete_ordered_response(
         }
         requests_served_.fetch_add(1, std::memory_order_relaxed);
     }
+    if (!ready.empty())
+    {
+        response_order_cv_.notify_all();
+    }
     return {};
 }
 
@@ -709,8 +809,8 @@ std::error_code Connection::submit_request_task(HttpRequest request, std::uint64
 
     in_flight_requests_.fetch_add(1, std::memory_order_acq_rel);
     auto self = shared_from_this();
-    const bool submitted = task_executor_->try_submit(
-        [self, req = std::move(request), sequence]() mutable
+    const bool submitted = task_executor_->try_submit_cancellable(
+        [self, req = std::move(request), sequence](std::stop_token stop_token) mutable
         {
             struct FlightGuard
             {
@@ -718,9 +818,90 @@ std::error_code Connection::submit_request_task(HttpRequest request, std::uint64
                 ~FlightGuard() { counter.fetch_sub(1, std::memory_order_acq_rel); }
             } flight_guard{self->in_flight_requests_};
 
-            if (self->is_closed())
+            if (self->is_closed() || stop_token.stop_requested())
             {
                 return;
+            }
+
+            if (self->streaming_handler_)
+            {
+                StreamingLimits stream_limits;
+                stream_limits.max_buffered_bytes = self->connection_limits_.max_queued_output_bytes;
+                ChunkedResponseWriter writer(
+                    req.method,
+                    req.keep_alive,
+                    stop_token,
+                    stream_limits,
+                    [self](std::string_view chunk, bool close_after)
+                    {
+                        return self->queue_response(chunk, close_after);
+                    },
+                    [self](std::size_t needed, std::stop_token tok)
+                    {
+                        return self->wait_for_output_capacity(needed, tok);
+                    },
+                    [self](std::error_code reason)
+                    {
+                        self->close(reason);
+                    },
+                    [self]()
+                    {
+                        return self->is_closed();
+                    });
+
+                // Only stream once this request owns the head of the response sequence.
+                if (const auto turn_err = self->wait_for_response_turn(sequence, stop_token))
+                {
+                    static_cast<void>(turn_err);
+                    return;
+                }
+
+                const auto stream_start = std::chrono::steady_clock::now();
+                bool handled_as_stream = false;
+                try
+                {
+                    handled_as_stream = self->streaming_handler_(req, writer);
+                }
+                catch (const std::exception& exception)
+                {
+                    std::cerr << "HTTP streaming handler failed: " << exception.what() << '\n';
+                    writer.fail();
+                    handled_as_stream = true;
+                }
+                catch (...)
+                {
+                    std::cerr << "HTTP streaming handler threw an unknown exception.\n";
+                    writer.fail();
+                    handled_as_stream = true;
+                }
+
+                if (handled_as_stream)
+                {
+                    if (!writer.finished() && !writer.failed())
+                    {
+                        if (writer.head_sent())
+                        {
+                            static_cast<void>(writer.finish());
+                        }
+                        else
+                        {
+                            writer.fail();
+                        }
+                    }
+                    const auto duration_us = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - stream_start).count());
+                    if (self->request_observer_)
+                    {
+                        const std::string_view synthetic = writer.failed()
+                            ? "HTTP/1.1 500 Internal Server Error\r\n"
+                            : "HTTP/1.1 200 OK\r\n";
+                        self->request_observer_(req, synthetic, duration_us);
+                    }
+                    self->requests_served_.fetch_add(1, std::memory_order_relaxed);
+                    self->advance_after_stream(sequence, !req.keep_alive || writer.failed());
+                    return;
+                }
             }
 
             const auto started = std::chrono::steady_clock::now();

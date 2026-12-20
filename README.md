@@ -33,9 +33,9 @@ requests, memory, CPU, and errors update in real time while you `curl` it.
   and `503 Service Unavailable` backpressure when saturated.
 - **HTTP/1.1 subset** — `GET`, `HEAD` (transparently falls back to `GET`), and
   `POST`, with persistent keep-alive connections, request pipelining,
-  `Content-Length` requests/responses, and chunked transfer-encoded **request**
-  parsing (responses currently use `Content-Length`; chunked/streaming responses
-  are not implemented).
+  `Content-Length` requests/responses, chunked transfer-encoded **request**
+  parsing, and an optional bounded `ChunkedResponseWriter` API for incremental
+  chunked response streaming (standard routes continue to use `Content-Length`).
 - **Incremental, hostile-input-safe parsing** — fragmented TCP streams are parsed
   byte-by-byte as they arrive; malformed, ambiguous framing, or oversized requests
   are rejected, never buffered unboundedly (8 KiB request line · 16 KiB headers ·
@@ -44,10 +44,13 @@ requests, memory, CPU, and errors update in real time while you `curl` it.
 - **Timeouts & connection caps** — configurable monotonic-clock idle keep-alive
   (30 s), header (10 s), and body (30 s) timeouts plus a `max_connections` limit
   (4,096 default) and per-connection pending-request cap (64 default).
-- **Graceful shutdown** — `CTRL_C_EVENT` / `CTRL_BREAK_EVENT` / `CTRL_CLOSE_EVENT`
-  are handled via `SetConsoleCtrlHandler`: the listener closes, the timeout
+- **Graceful shutdown & cooperative cancellation** — `TaskExecutor` supports
+  C++20 `std::stop_token` cooperative cancellation with a configurable
+  `shutdown_grace_ms` grace period (5 s default). On `CTRL_C_EVENT` /
+  `CTRL_BREAK_EVENT` / `CTRL_CLOSE_EVENT`, the listener closes, the timeout
   reaper stops, active sockets cancel pending I/O via `CancelIoEx` and close,
-  `TaskExecutor` stops cleanly, IOCP completions drain, and all worker threads join.
+  `TaskExecutor` signals cancellation and joins workers safely (never detaching),
+  IOCP completions drain, and all worker threads join.
 - **Live operations console** — single-process static serving of the dashboard,
   polling the backend every second (1s/2s/5s selectable): derived
   requests/s · bytes/s · errors/s charts with hover inspection, real process
@@ -57,9 +60,11 @@ requests, memory, CPU, and errors update in real time while you `curl` it.
   requests), per-route and per-status breakdowns, a route tester, a one-click
   traffic generator, a browser-originated load benchmark, and a `Ctrl+K` command
   palette.
-- **Tested** — seven CTest suites (`http_parser`, `byte_buffer`, `io_context`,
-  `task_executor`, `http_parser_fuzz`, `server_integration`, and
-  `concurrency_stress`) plus Python load and multi-scenario benchmark scripts.
+- **Tested** — eight CTest suites (`http_parser`, `byte_buffer`, `io_context`,
+  `task_executor`, `http_parser_fuzz`, `server_integration`,
+  `concurrency_stress`, and `response_streaming`) plus Python load and
+  multi-scenario benchmark scripts (`tests/load_http_server.py`,
+  `tests/benchmark_suite.py`).
 - **Zero backend dependencies** — nothing to vendor or install beyond the Windows
   SDK (`ws2_32`, `mswsock`, `psapi`).
 
