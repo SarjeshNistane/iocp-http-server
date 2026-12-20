@@ -43,6 +43,9 @@ jobs:
       - name: Run tests (CTest)
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Verify Python benchmark utilities
+        run: python -m py_compile tests/load_http_server.py tests/benchmark_suite.py
+
   frontend:
     name: Frontend · build
     runs-on: ubuntu-latest

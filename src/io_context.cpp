@@ -135,10 +135,27 @@ std::error_code IoContext::submit(
     }
 
     pending_operations_.fetch_add(1, std::memory_order_acq_rel);
+    const auto op_type = operation->type;
+    if (op_type == IoOperationType::Receive)
+    {
+        pending_receives_.fetch_add(1, std::memory_order_relaxed);
+    }
+    else if (op_type == IoOperationType::Send)
+    {
+        pending_sends_.fetch_add(1, std::memory_order_relaxed);
+    }
     auto* raw_operation = operation.release();
     const auto error = SocketOps::post(socket, *raw_operation);
     if (error)
     {
+        if (op_type == IoOperationType::Receive)
+        {
+            pending_receives_.fetch_sub(1, std::memory_order_relaxed);
+        }
+        else if (op_type == IoOperationType::Send)
+        {
+            pending_sends_.fetch_sub(1, std::memory_order_relaxed);
+        }
         delete raw_operation;
         complete_operation();
     }
@@ -202,6 +219,21 @@ std::size_t IoContext::pending_operations() const noexcept
     return pending_operations_.load(std::memory_order_acquire);
 }
 
+std::size_t IoContext::pending_receives() const noexcept
+{
+    return pending_receives_.load(std::memory_order_relaxed);
+}
+
+std::size_t IoContext::pending_sends() const noexcept
+{
+    return pending_sends_.load(std::memory_order_relaxed);
+}
+
+std::uint64_t IoContext::completed_operations() const noexcept
+{
+    return completed_operations_.load(std::memory_order_relaxed);
+}
+
 bool IoContext::dispatch_one()
 {
     DWORD bytes_transferred = 0;
@@ -234,6 +266,15 @@ bool IoContext::dispatch_one()
 
     std::unique_ptr<IoOperation> operation(static_cast<IoOperation*>(overlapped));
     PendingOperationGuard pending_guard(pending_operations_);
+    if (operation->type == IoOperationType::Receive)
+    {
+        pending_receives_.fetch_sub(1, std::memory_order_relaxed);
+    }
+    else if (operation->type == IoOperationType::Send)
+    {
+        pending_sends_.fetch_sub(1, std::memory_order_relaxed);
+    }
+    completed_operations_.fetch_add(1, std::memory_order_relaxed);
     const auto error = succeeded
         ? std::error_code{}
         : std::error_code(static_cast<int>(GetLastError()), std::system_category());

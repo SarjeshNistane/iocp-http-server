@@ -1002,6 +1002,72 @@ export function PerformanceView({ status, history, mode }) {
             </div>
           </div>
         </motion.section>
+
+        {(status?.executor || status?.iocp || status?.metrics?.latencyUs) && (
+          <motion.section className="panel perf-span-2" variants={rise} aria-label="Executor and IOCP telemetry">
+            <div className="panel-head">
+              <div>
+                <h2>Executor &amp; IOCP telemetry</h2>
+                <p className="panel-sub">Bounded application task pool, socket I/O counters, and server-side handler latency</p>
+              </div>
+              <span className="panel-tag tabular">{mode === "live" ? "live" : "simulated"}</span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "12px", marginTop: "12px" }}>
+              {status?.executor && (
+                <>
+                  <div className="bento-card" style={{ padding: "12px 14px" }}>
+                    <span className="kpi-card__label">Task Queue</span>
+                    <div className="tabular" style={{ fontSize: "1.25rem", fontWeight: 700, marginTop: "4px" }}>
+                      {num(status.executor.queueSize)} / {num(status.executor.queueCapacity)}
+                    </div>
+                    <small className="muted-text tabular">Active workers: {num(status.executor.activeWorkers)} / {num(status.executor.workerCount)}</small>
+                  </div>
+                  <div className="bento-card" style={{ padding: "12px 14px" }}>
+                    <span className="kpi-card__label">Tasks Completed</span>
+                    <div className="tabular" style={{ fontSize: "1.25rem", fontWeight: 700, marginTop: "4px" }}>
+                      {num(status.executor.completedTasks)}
+                    </div>
+                    <small className="muted-text tabular">Rejected: {num(status.executor.rejectedTasks)} · Canceled: {num(status.executor.canceledTasks)}</small>
+                  </div>
+                  <div className="bento-card" style={{ padding: "12px 14px" }}>
+                    <span className="kpi-card__label">Queue Wait / Exec</span>
+                    <div className="tabular" style={{ fontSize: "1.25rem", fontWeight: 700, marginTop: "4px" }}>
+                      {num(status.executor.avgQueueWaitUs)} / {num(status.executor.avgTaskDurationUs)} µs
+                    </div>
+                    <small className="muted-text">Average per completed task</small>
+                  </div>
+                </>
+              )}
+              {status?.iocp && (
+                <div className="bento-card" style={{ padding: "12px 14px" }}>
+                  <span className="kpi-card__label">IOCP Operations</span>
+                  <div className="tabular" style={{ fontSize: "1.25rem", fontWeight: 700, marginTop: "4px" }}>
+                    {num(status.iocp.completedOperations)}
+                  </div>
+                  <small className="muted-text tabular">Pending R/S: {num(status.iocp.pendingReceives)} / {num(status.iocp.pendingSends)}</small>
+                </div>
+              )}
+              {status?.metrics?.latencyUs && (
+                <div className="bento-card" style={{ padding: "12px 14px" }}>
+                  <span className="kpi-card__label">Handler Latency</span>
+                  <div className="tabular" style={{ fontSize: "1.25rem", fontWeight: 700, marginTop: "4px" }}>
+                    p50 {num(status.metrics.latencyUs.p50)} µs
+                  </div>
+                  <small className="muted-text tabular">p95 {num(status.metrics.latencyUs.p95)} · p99 {num(status.metrics.latencyUs.p99)} µs</small>
+                </div>
+              )}
+              {status?.metrics && (
+                <div className="bento-card" style={{ padding: "12px 14px" }}>
+                  <span className="kpi-card__label">Socket Bytes / Timeouts</span>
+                  <div className="tabular" style={{ fontSize: "1.25rem", fontWeight: 700, marginTop: "4px" }}>
+                    {num(Math.round((status.metrics.bytesSent ?? 0) / 1024))} KB sent
+                  </div>
+                  <small className="muted-text tabular">In: {num(Math.round((status.metrics.bytesReceived ?? 0) / 1024))} KB · Timeouts: {num(status.metrics.timeoutDisconnects ?? 0)}</small>
+                </div>
+              )}
+            </div>
+          </motion.section>
+        )}
       </div>
     </motion.div>
   );

@@ -13,6 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(http_server_lib STATIC
     src/io_context.cpp
     src/socket_ops.cpp
+    src/task_executor.cpp
     src/connection.cpp
     src/buffer.cpp
     src/http_parser.cpp
@@ -74,9 +75,21 @@ if(BUILD_TESTING)
     target_link_libraries(test_io_context PRIVATE http_server_lib)
     add_test(NAME io_context COMMAND test_io_context)
 
+    add_executable(test_task_executor tests/test_task_executor.cpp)
+    target_link_libraries(test_task_executor PRIVATE http_server_lib)
+    add_test(NAME task_executor COMMAND test_task_executor)
+
+    add_executable(test_http_fuzz tests/test_http_fuzz.cpp)
+    target_link_libraries(test_http_fuzz PRIVATE http_server_lib)
+    add_test(NAME http_parser_fuzz COMMAND test_http_fuzz)
+
     add_executable(test_server tests/test_server.cpp)
     target_link_libraries(test_server PRIVATE http_server_lib)
     add_test(NAME server_integration COMMAND test_server)
+
+    add_executable(test_concurrency_stress tests/test_concurrency_stress.cpp)
+    target_link_libraries(test_concurrency_stress PRIVATE http_server_lib)
+    add_test(NAME concurrency_stress COMMAND test_concurrency_stress)
 endif()
 
 if(MSVC)
@@ -86,7 +99,10 @@ if(MSVC)
         target_compile_options(test_http_parser PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(test_buffer PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(test_io_context PRIVATE /W4 /permissive- /EHsc)
+        target_compile_options(test_task_executor PRIVATE /W4 /permissive- /EHsc)
+        target_compile_options(test_http_fuzz PRIVATE /W4 /permissive- /EHsc)
         target_compile_options(test_server PRIVATE /W4 /permissive- /EHsc)
+        target_compile_options(test_concurrency_stress PRIVATE /W4 /permissive- /EHsc)
     endif()
 else()
     target_compile_options(http_server_lib PRIVATE -Wall -Wextra -Wpedantic)
@@ -95,6 +111,9 @@ else()
         target_compile_options(test_http_parser PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(test_buffer PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(test_io_context PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(test_task_executor PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(test_http_fuzz PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(test_server PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(test_concurrency_stress PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()

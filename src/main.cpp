@@ -295,6 +295,7 @@ int main(int argc, char** argv)
                      << ",\"bindAddress\":\"" << json_escape(config.bind_address)
                      << "\",\"port\":" << (server == nullptr ? config.port : server->port())
                      << ",\"workerCount\":" << (server == nullptr ? 0 : server->worker_count())
+                     << ",\"acceptDepth\":" << (server == nullptr ? 0 : server->accept_depth())
                      << ",\"uptimeMs\":" << (server == nullptr ? 0 : server->uptime_ms())
                      << ",\"startedAtMs\":" << (server == nullptr ? 0 : server->started_at_unix_ms())
                      << "},\"process\":{\"cpuTimeMs\":" << process.cpu_time_ms
@@ -303,11 +304,44 @@ int main(int argc, char** argv)
                      << ",\"peakWorkingSetBytes\":" << process.peak_working_set_bytes
                      << ",\"handleCount\":" << process.handle_count
                      << ",\"threadCount\":" << process.thread_count
+                     << "},\"iocp\":{\"workerCount\":" << metrics.iocp.worker_count
+                     << ",\"acceptDepth\":" << metrics.iocp.accept_depth
+                     << ",\"completedOperations\":" << metrics.iocp.completed_operations
+                     << ",\"pendingOperations\":" << metrics.iocp.pending_operations
+                     << ",\"pendingReceives\":" << metrics.iocp.pending_receives
+                     << ",\"pendingSends\":" << metrics.iocp.pending_sends
+                     << "},\"executor\":{\"workerCount\":" << metrics.executor.worker_count
+                     << ",\"activeWorkers\":" << metrics.executor.active_workers
+                     << ",\"queueSize\":" << metrics.executor.queue_size
+                     << ",\"queueCapacity\":" << metrics.executor.queue_capacity
+                     << ",\"submittedTasks\":" << metrics.executor.submitted_tasks
+                     << ",\"completedTasks\":" << metrics.executor.completed_tasks
+                     << ",\"rejectedTasks\":" << metrics.executor.rejected_tasks
+                     << ",\"canceledTasks\":" << metrics.executor.canceled_tasks
+                     << ",\"avgQueueWaitUs\":" << metrics.executor.avg_queue_wait_us
+                     << ",\"avgTaskDurationUs\":" << metrics.executor.avg_task_duration_us
+                     << "},\"limits\":{\"maxConnections\":" << config.max_connections
+                     << ",\"idleTimeoutMs\":" << config.idle_timeout_ms
+                     << ",\"headerTimeoutMs\":" << config.header_timeout_ms
+                     << ",\"bodyTimeoutMs\":" << config.body_timeout_ms
+                     << ",\"maxRequestLineBytes\":" << config.parser_limits.max_request_line_bytes
+                     << ",\"maxHeaderBytes\":" << config.parser_limits.max_header_bytes
+                     << ",\"maxBodyBytes\":" << config.parser_limits.max_body_bytes
                      << "},\"metrics\":{\"requests\":" << metrics.requests
                      << ",\"errorResponses\":" << metrics.error_responses
                      << ",\"requestBodyBytes\":" << metrics.request_body_bytes
                      << ",\"responseBytesGenerated\":" << metrics.response_bytes_generated
+                     << ",\"bytesReceived\":" << metrics.bytes_received
+                     << ",\"bytesSent\":" << metrics.bytes_sent
+                     << ",\"acceptedConnections\":" << metrics.accepted_connections
+                     << ",\"connectionsRejected\":" << metrics.connections_rejected
+                     << ",\"timeoutDisconnects\":" << metrics.timeout_disconnects
                      << ",\"routeTrackingDropped\":" << metrics.route_tracking_dropped
+                     << ",\"latencyUs\":{\"avg\":" << metrics.latency.avg_us
+                     << ",\"p50\":" << metrics.latency.p50_us
+                     << ",\"p95\":" << metrics.latency.p95_us
+                     << ",\"p99\":" << metrics.latency.p99_us
+                     << ",\"samples\":" << metrics.latency.sample_count << "}"
                      << ",\"requestsByRoute\":{";
                 bool first_route = true;
                 for (const auto& [route, count] : metrics.requests_by_route)

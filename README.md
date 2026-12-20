@@ -26,28 +26,40 @@ requests, memory, CPU, and errors update in real time while you `curl` it.
 
 ## Features
 
-- **Native IOCP engine** — `CreateIoCompletionPort`, `AcceptEx`, `WSARecv`, and
-  `WSASend` with a persistent overlapped-operation context per connection; one
-  completion port drives every accept/recv/send.
+- **Native IOCP engine + isolated TaskExecutor** — `CreateIoCompletionPort`,
+  `AcceptEx`, `WSARecv`, and `WSASend` handle network I/O on IOCP completion
+  workers, while a bounded `TaskExecutor` pool executes application request
+  handlers off the I/O threads with strict per-connection FIFO response ordering
+  and `503 Service Unavailable` backpressure when saturated.
 - **HTTP/1.1 subset** — `GET`, `HEAD` (transparently falls back to `GET`), and
   `POST`, with persistent keep-alive connections, request pipelining,
-  `Content-Length`, and chunked transfer encoding in both directions.
+  `Content-Length` requests/responses, and chunked transfer-encoded **request**
+  parsing (responses currently use `Content-Length`; chunked/streaming responses
+  are not implemented).
 - **Incremental, hostile-input-safe parsing** — fragmented TCP streams are parsed
-  byte-by-byte as they arrive; malformed or oversized requests are rejected, never
-  buffered unboundedly (16 KiB headers · 100 header fields · 1 MiB body ·
-  64 KiB chunked metadata · 2 MiB queued output per connection).
+  byte-by-byte as they arrive; malformed, ambiguous framing, or oversized requests
+  are rejected, never buffered unboundedly (8 KiB request line · 16 KiB headers ·
+  100 header fields · 1 MiB body · 64 KiB chunked metadata · 2 MiB queued output
+  per connection).
+- **Timeouts & connection caps** — configurable monotonic-clock idle keep-alive
+  (30 s), header (10 s), and body (30 s) timeouts plus a `max_connections` limit
+  (4,096 default) and per-connection pending-request cap (64 default).
 - **Graceful shutdown** — `CTRL_C_EVENT` / `CTRL_BREAK_EVENT` / `CTRL_CLOSE_EVENT`
-  are handled via `SetConsoleCtrlHandler`: the listener closes, pending
-  completions drain, worker sentinels are posted, and threads join cleanly.
+  are handled via `SetConsoleCtrlHandler`: the listener closes, the timeout
+  reaper stops, active sockets cancel pending I/O via `CancelIoEx` and close,
+  `TaskExecutor` stops cleanly, IOCP completions drain, and all worker threads join.
 - **Live operations console** — single-process static serving of the dashboard,
   polling the backend every second (1s/2s/5s selectable): derived
   requests/s · bytes/s · errors/s charts with hover inspection, real process
-  CPU / working-set / thread / handle meters, a live event feed
-  (last 120 requests — `curl` the server and watch yourself appear), per-route
-  and per-status breakdowns, a route tester, a one-click traffic generator, a
-  browser-originated load benchmark, and a `Ctrl+K` command palette.
-- **Tested** — four CTest suites (`HttpParser`, `ByteBuffer`, `IoContext`, and
-  end-to-end `Server` integration) plus a Python load/stress client.
+  CPU / working-set / thread / handle meters, IOCP I/O counters, `TaskExecutor`
+  queue/worker telemetry, handler latency percentiles (p50/p95/p99), socket
+  bytes received vs sent, timeout disconnects, a live event feed (last 120
+  requests), per-route and per-status breakdowns, a route tester, a one-click
+  traffic generator, a browser-originated load benchmark, and a `Ctrl+K` command
+  palette.
+- **Tested** — seven CTest suites (`http_parser`, `byte_buffer`, `io_context`,
+  `task_executor`, `http_parser_fuzz`, `server_integration`, and
+  `concurrency_stress`) plus Python load and multi-scenario benchmark scripts.
 - **Zero backend dependencies** — nothing to vendor or install beyond the Windows
   SDK (`ws2_32`, `mswsock`, `psapi`).
 
@@ -107,17 +119,21 @@ flowchart LR
 
     subgraph server["http_server.exe — single process"]
         iocp["IoContext<br/>IOCP completion port"]
-        conn["Connection<br/>overlapped accept/recv/send"]
+        conn["Connection<br/>overlapped accept/recv/send + FIFO ordering"]
         parser["HttpParser<br/>incremental, bounded"]
+        exec["TaskExecutor<br/>bounded app worker pool"]
         router["Router<br/>exact-match dispatch"]
+        reaper["Timeout reaper<br/>idle / header / body deadlines"]
         assets["Static web assets<br/>web/ preloaded at startup"]
-        metrics["Metrics + event ring<br/>(last 120 requests)"]
+        metrics["Metrics + event ring<br/>(last 120 requests, 512 latency samples)"]
     end
 
     client -->|"AcceptEx / WSARecv"| iocp
     iocp --> conn
     conn --> parser
-    parser --> router
+    parser -->|"try_submit (503 if full)"| exec
+    exec --> router
+    reaper -.->|"monotonic deadlines"| conn
     router -->|"responses + JSON APIs"| conn
     conn -->|"WSASend"| client
     assets -.->|"GET /, /app.js, /app.css"| router

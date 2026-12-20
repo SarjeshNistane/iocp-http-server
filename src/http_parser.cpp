@@ -469,7 +469,8 @@ bool is_valid_chunk_extensions(std::string_view extensions)
 HttpParser::HttpParser(HttpParserLimits limits)
     : limits_(limits)
 {
-    if (limits_.max_header_bytes == 0
+    if (limits_.max_request_line_bytes == 0
+        || limits_.max_header_bytes == 0
         || limits_.max_header_count == 0
         || limits_.max_chunk_line_bytes == 0
         || limits_.max_chunk_metadata_bytes == 0)
@@ -605,6 +606,20 @@ void HttpParser::reset()
     reset_request();
 }
 
+bool HttpParser::is_in_request() const noexcept
+{
+    return state_ != State::RequestLine || !line_.empty() || saw_carriage_return_ || header_bytes_ != 0;
+}
+
+bool HttpParser::is_reading_body() const noexcept
+{
+    return state_ == State::FixedBody
+        || state_ == State::ChunkSize
+        || state_ == State::ChunkData
+        || state_ == State::ChunkDataTerminator
+        || state_ == State::Trailers;
+}
+
 void HttpParser::consume_line_byte(char byte, HttpParseResult& result)
 {
     if (saw_carriage_return_)
@@ -633,7 +648,11 @@ void HttpParser::consume_line_byte(char byte, HttpParseResult& result)
     }
 
     line_.push_back(byte);
-    if (state_ == State::ChunkSize && line_.size() > limits_.max_chunk_line_bytes)
+    if (state_ == State::RequestLine && line_.size() > limits_.max_request_line_bytes)
+    {
+        fail(HttpStatusCode::HeaderFieldsTooLarge);
+    }
+    else if (state_ == State::ChunkSize && line_.size() > limits_.max_chunk_line_bytes)
     {
         fail(HttpStatusCode::BadRequest);
     }

@@ -56,6 +56,23 @@ std::size_t default_worker_count()
     return scaled < 4 ? 4 : (scaled > 64 ? 64 : scaled);
 }
 
+std::size_t default_app_worker_count()
+{
+    const auto count = std::thread::hardware_concurrency();
+    const std::size_t base = count == 0 ? 4 : static_cast<std::size_t>(count);
+    return base < 2 ? 2 : (base > 32 ? 32 : base);
+}
+
+std::uint64_t percentile_of_sorted(const std::vector<std::uint64_t>& sorted, double p) noexcept
+{
+    if (sorted.empty())
+    {
+        return 0;
+    }
+    const auto idx = static_cast<std::size_t>(p * static_cast<double>(sorted.size() - 1) + 0.5);
+    return sorted[std::min(idx, sorted.size() - 1)];
+}
+
 unsigned int response_status_code(std::string_view response) noexcept
 {
     // Strictly "HTTP/x.y NNN " — exactly three digits followed by space/CR/LF/end.
@@ -94,10 +111,6 @@ unsigned int response_status_code(std::string_view response) noexcept
     }
     return status;
 }
-
-// Set by the timed handler wrapper in handle_accept, read by record_request
-// on the same worker thread (requests are handled sequentially per thread).
-thread_local std::uint64_t current_handler_duration_us = 0;
 
 std::int64_t steady_time_ms() noexcept
 {
@@ -154,6 +167,10 @@ Server::Server(ServerConfig config, Connection::RequestHandler request_handler)
     {
         config_.worker_count = default_worker_count();
     }
+    if (config_.app_worker_count == 0)
+    {
+        config_.app_worker_count = default_app_worker_count();
+    }
     if (config_.accept_depth == 0)
     {
         // Pre-post 4x AcceptEx operations per worker (capped at 1024) so sudden
@@ -168,6 +185,14 @@ Server::Server(ServerConfig config, Connection::RequestHandler request_handler)
     if (config_.worker_count > 256 || config_.accept_depth > 1024)
     {
         throw std::invalid_argument("Server worker/accept counts exceed sane bounds (256/1024).");
+    }
+    if (config_.app_worker_count > 256 || config_.app_queue_capacity == 0)
+    {
+        throw std::invalid_argument("Server app_worker_count/app_queue_capacity out of bounds.");
+    }
+    if (config_.max_connections == 0)
+    {
+        throw std::invalid_argument("Server max_connections must be positive.");
     }
     {
         IN_ADDR parsed{};
@@ -224,6 +249,9 @@ std::error_code Server::start()
 
     try
     {
+        task_executor_ = std::make_unique<TaskExecutor>(
+            config_.app_worker_count,
+            config_.app_queue_capacity);
         workers_.reserve(config_.worker_count);
         for (std::size_t index = 0; index < config_.worker_count; ++index)
         {
@@ -232,10 +260,16 @@ std::error_code Server::start()
                 worker_loop();
             });
         }
+        if (config_.idle_timeout_ms > 0
+            || config_.header_timeout_ms > 0
+            || config_.body_timeout_ms > 0)
+        {
+            timeout_thread_ = std::thread([this] { timeout_loop(); });
+        }
     }
     catch (const std::exception& exception)
     {
-        std::cerr << "Could not start all IOCP workers: " << exception.what() << '\n';
+        std::cerr << "Could not start all server workers: " << exception.what() << '\n';
         static_cast<void>(stop());
         return std::make_error_code(std::errc::resource_unavailable_try_again);
     }
@@ -250,7 +284,8 @@ std::error_code Server::start()
     }
     live_worker_count_.store(workers_.size(), std::memory_order_release);
     std::cout << "Listening on " << config_.bind_address << ':' << port()
-              << " with " << workers_.size() << " IOCP workers.\n";
+              << " with " << workers_.size() << " IOCP workers and "
+              << task_executor_->worker_count() << " app workers.\n";
     return {};
 }
 
@@ -281,6 +316,10 @@ std::error_code Server::stop()
 
     request_stop();
     stopping_.store(true, std::memory_order_release);
+    if (timeout_thread_.joinable())
+    {
+        timeout_thread_.join();
+    }
     close_listener();
 
     std::unordered_map<Connection*, std::shared_ptr<Connection>> connections;
@@ -290,9 +329,16 @@ std::error_code Server::stop()
     }
     for (const auto& entry : connections)
     {
+        closed_bytes_received_.fetch_add(entry.second->total_bytes_received(), std::memory_order_relaxed);
+        closed_bytes_sent_.fetch_add(entry.second->total_bytes_sent(), std::memory_order_relaxed);
         entry.second->close();
     }
     connections.clear();
+
+    if (task_executor_)
+    {
+        task_executor_->stop(false);
+    }
 
     while (io_context_.pending_operations() != 0)
     {
@@ -341,8 +387,63 @@ std::size_t Server::active_connection_count() const noexcept
 
 ServerMetricsSnapshot Server::metrics_snapshot() const
 {
-    std::lock_guard lock(metrics_mutex_);
-    return metrics_;
+    ServerMetricsSnapshot snapshot;
+    std::vector<std::uint64_t> samples_copy;
+    {
+        std::lock_guard lock(metrics_mutex_);
+        snapshot = metrics_;
+        if (latency_sample_count_ > 0)
+        {
+            samples_copy.assign(
+                latency_samples_.begin(),
+                latency_samples_.begin() + static_cast<std::ptrdiff_t>(latency_sample_count_));
+        }
+    }
+
+    if (!samples_copy.empty())
+    {
+        std::uint64_t sum = 0;
+        for (const auto sample : samples_copy)
+        {
+            sum += sample;
+        }
+        std::sort(samples_copy.begin(), samples_copy.end());
+        snapshot.latency.sample_count = samples_copy.size();
+        snapshot.latency.avg_us = sum / samples_copy.size();
+        snapshot.latency.p50_us = percentile_of_sorted(samples_copy, 0.50);
+        snapshot.latency.p95_us = percentile_of_sorted(samples_copy, 0.95);
+        snapshot.latency.p99_us = percentile_of_sorted(samples_copy, 0.99);
+    }
+
+    std::uint64_t live_in = 0;
+    std::uint64_t live_out = 0;
+    {
+        std::lock_guard lock(connections_mutex_);
+        for (const auto& [ptr, conn] : connections_)
+        {
+            static_cast<void>(ptr);
+            live_in += conn->total_bytes_received();
+            live_out += conn->total_bytes_sent();
+        }
+    }
+    snapshot.bytes_received = closed_bytes_received_.load(std::memory_order_relaxed) + live_in;
+    snapshot.bytes_sent = closed_bytes_sent_.load(std::memory_order_relaxed) + live_out;
+    snapshot.accepted_connections = accepted_connections_.load(std::memory_order_relaxed);
+    snapshot.connections_rejected = connections_rejected_.load(std::memory_order_relaxed);
+    snapshot.timeout_disconnects = timeout_disconnects_.load(std::memory_order_relaxed);
+
+    snapshot.iocp.worker_count = worker_count();
+    snapshot.iocp.accept_depth = config_.accept_depth;
+    snapshot.iocp.completed_operations = io_context_.completed_operations();
+    snapshot.iocp.pending_operations = io_context_.pending_operations();
+    snapshot.iocp.pending_receives = io_context_.pending_receives();
+    snapshot.iocp.pending_sends = io_context_.pending_sends();
+
+    if (task_executor_)
+    {
+        snapshot.executor = task_executor_->snapshot();
+    }
+    return snapshot;
 }
 
 std::vector<ConnectionInfo> Server::connections_snapshot() const
@@ -392,9 +493,19 @@ std::size_t Server::worker_count() const noexcept
     return live_worker_count_.load(std::memory_order_acquire);
 }
 
+std::size_t Server::accept_depth() const noexcept
+{
+    return config_.accept_depth;
+}
+
 std::int64_t Server::started_at_unix_ms() const noexcept
 {
     return started_at_unix_ms_.load(std::memory_order_acquire);
+}
+
+const ServerConfig& Server::config() const noexcept
+{
+    return config_;
 }
 
 std::error_code Server::open_listener()
@@ -583,30 +694,25 @@ void Server::handle_accept(IoOperation& operation, std::error_code error)
 
     try
     {
-        Connection::RequestHandler handler = [this](const HttpRequest& request) -> std::string
-        {
-            current_handler_duration_us = 0;
-            const auto started = std::chrono::steady_clock::now();
-            std::string response = request_handler_(request);
-            current_handler_duration_us = static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now() - started).count());
-            return response;
-        };
+        Connection::RequestHandler handler = request_handler_;
         Connection::CloseHandler close_handler = [this](Connection* closed_connection)
         {
             remove_connection(closed_connection);
         };
+        ConnectionLimits conn_limits;
+        conn_limits.max_pending_requests = config_.max_pending_requests_per_connection;
         connection = Connection::create(
             io_context_,
             accepted_socket.release(),
             std::move(handler),
             config_.parser_limits,
             std::move(close_handler),
-            [this](const HttpRequest& request, std::string_view response)
+            [this](const HttpRequest& request, std::string_view response, std::uint64_t duration_us)
             {
-                record_request(request, response);
-            });
+                record_request(request, response, duration_us);
+            },
+            task_executor_.get(),
+            conn_limits);
     }
     catch (const std::exception& exception)
     {
@@ -627,16 +733,25 @@ void Server::handle_accept(IoOperation& operation, std::error_code error)
     {
         consecutive_accept_failures_.store(0, std::memory_order_release);
         bool registered = false;
+        bool over_limit = false;
         {
             std::lock_guard lock(connections_mutex_);
             if (!stopping_.load(std::memory_order_acquire))
             {
-                connections_.emplace(connection.get(), connection);
-                registered = true;
+                if (connections_.size() >= config_.max_connections)
+                {
+                    over_limit = true;
+                }
+                else
+                {
+                    connections_.emplace(connection.get(), connection);
+                    registered = true;
+                }
             }
         }
         if (registered)
         {
+            accepted_connections_.fetch_add(1, std::memory_order_relaxed);
             connection->set_remote_endpoint(remote_endpoint);
             if (const auto start_error = connection->start())
             {
@@ -645,6 +760,10 @@ void Server::handle_accept(IoOperation& operation, std::error_code error)
         }
         else
         {
+            if (over_limit)
+            {
+                connections_rejected_.fetch_add(1, std::memory_order_relaxed);
+            }
             connection->close();
         }
     }
@@ -662,10 +781,19 @@ void Server::handle_accept(IoOperation& operation, std::error_code error)
 void Server::remove_connection(Connection* connection) noexcept
 {
     std::lock_guard lock(connections_mutex_);
-    connections_.erase(connection);
+    const auto it = connections_.find(connection);
+    if (it != connections_.end())
+    {
+        closed_bytes_received_.fetch_add(it->second->total_bytes_received(), std::memory_order_relaxed);
+        closed_bytes_sent_.fetch_add(it->second->total_bytes_sent(), std::memory_order_relaxed);
+        connections_.erase(it);
+    }
 }
 
-void Server::record_request(const HttpRequest& request, std::string_view response) noexcept
+void Server::record_request(
+    const HttpRequest& request,
+    std::string_view response,
+    std::uint64_t duration_us) noexcept
 {
     constexpr std::size_t max_tracked_routes = 64;
     constexpr std::string_view other_route = "<other>";
@@ -674,6 +802,14 @@ void Server::record_request(const HttpRequest& request, std::string_view respons
     ++metrics_.requests;
     metrics_.request_body_bytes += request.body.size();
     metrics_.response_bytes_generated += response.size();
+
+    latency_samples_[latency_sample_cursor_] = duration_us;
+    latency_sample_cursor_ = (latency_sample_cursor_ + 1) % latency_ring_capacity;
+    if (latency_sample_count_ < latency_ring_capacity)
+    {
+        ++latency_sample_count_;
+    }
+
     const auto status = response_status_code(response);
     if (status >= 400)
     {
@@ -705,7 +841,7 @@ void Server::record_request(const HttpRequest& request, std::string_view respons
         event.status = status;
         event.request_body_bytes = request.body.size();
         event.response_bytes = response.size();
-        event.duration_us = current_handler_duration_us;
+        event.duration_us = duration_us;
         metrics_.recent_events.push_back(std::move(event));
         while (metrics_.recent_events.size() > max_recent_events)
         {
@@ -776,6 +912,43 @@ void Server::worker_loop() noexcept
     {
         std::cerr << "IOCP worker stopped after an unknown error.\n";
         request_stop();
+    }
+}
+
+void Server::timeout_loop() noexcept
+{
+    const DWORD interval = static_cast<DWORD>(
+        std::clamp<std::uint64_t>(config_.timeout_sweep_interval_ms, 25, 5000));
+    while (!stopping_.load(std::memory_order_acquire))
+    {
+        const DWORD wait_result = WaitForSingleObject(shutdown_event_, interval);
+        if (wait_result == WAIT_OBJECT_0 || stopping_.load(std::memory_order_acquire))
+        {
+            break;
+        }
+
+        const auto now_ms = steady_time_ms();
+        std::vector<std::shared_ptr<Connection>> expired;
+        {
+            std::lock_guard lock(connections_mutex_);
+            for (const auto& [ptr, conn] : connections_)
+            {
+                static_cast<void>(ptr);
+                if (conn->is_expired(
+                        now_ms,
+                        config_.idle_timeout_ms,
+                        config_.header_timeout_ms,
+                        config_.body_timeout_ms))
+                {
+                    expired.push_back(conn);
+                }
+            }
+        }
+        for (const auto& conn : expired)
+        {
+            timeout_disconnects_.fetch_add(1, std::memory_order_relaxed);
+            conn->close(std::make_error_code(std::errc::timed_out));
+        }
     }
 }
 

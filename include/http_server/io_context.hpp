@@ -54,6 +54,9 @@ public:
     // Close active connections and drain their completions before requesting worker shutdown.
     std::error_code request_stop(std::size_t worker_count = 1);
     std::size_t pending_operations() const noexcept;
+    std::size_t pending_receives() const noexcept;
+    std::size_t pending_sends() const noexcept;
+    std::uint64_t completed_operations() const noexcept;
 
 private:
     friend class SocketOps;
@@ -64,6 +67,9 @@ private:
     HANDLE completion_port_{nullptr};
     mutable std::mutex submission_mutex_;
     std::atomic_size_t pending_operations_{0};
+    std::atomic_size_t pending_receives_{0};
+    std::atomic_size_t pending_sends_{0};
+    std::atomic_uint64_t completed_operations_{0};
     std::atomic_size_t active_workers_{0};
     std::size_t shutdown_worker_count_{0};
     std::size_t shutdown_packets_posted_{0};

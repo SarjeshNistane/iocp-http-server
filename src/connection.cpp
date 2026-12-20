@@ -1,6 +1,7 @@
 #include "http_server/connection.hpp"
 
 #include "http_server/socket_ops.hpp"
+#include "http_server/task_executor.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -92,14 +93,24 @@ private:
     bool armed_{true};
 };
 
+std::int64_t steady_now_ms() noexcept
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 std::string_view reason_phrase(HttpStatusCode status)
 {
     switch (status)
     {
     case HttpStatusCode::InternalServerError:
         return "Internal Server Error";
+    case HttpStatusCode::ServiceUnavailable:
+        return "Service Unavailable";
     case HttpStatusCode::BadRequest:
         return "Bad Request";
+    case HttpStatusCode::RequestTimeout:
+        return "Request Timeout";
     case HttpStatusCode::PayloadTooLarge:
         return "Payload Too Large";
     case HttpStatusCode::ExpectationFailed:
@@ -122,20 +133,23 @@ Connection::Connection(
     RequestHandler request_handler,
     HttpParserLimits parser_limits,
     CloseHandler close_handler,
-    RequestObserver request_observer)
+    RequestObserver request_observer,
+    TaskExecutor* task_executor,
+    ConnectionLimits connection_limits)
     : io_context_(io_context),
       socket_(socket),
       request_handler_(std::move(request_handler)),
       close_handler_(std::move(close_handler)),
       request_observer_(std::move(request_observer)),
+      task_executor_(task_executor),
+      connection_limits_(connection_limits),
       parser_(parser_limits),
       receive_buffer_(receive_buffer_limit, 16 * 1024),
       send_buffer_(send_buffer_limit, 4 * 1024)
 {
-    created_steady_ms_.store(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count(),
-        std::memory_order_release);
+    const auto now_ms = steady_now_ms();
+    created_steady_ms_.store(now_ms, std::memory_order_release);
+    last_activity_steady_ms_.store(now_ms, std::memory_order_release);
 }
 
 void Connection::set_remote_endpoint(std::string endpoint)
@@ -166,13 +180,73 @@ Connection::Stats Connection::stats() const
     return result;
 }
 
+std::uint64_t Connection::total_bytes_received() const noexcept
+{
+    return bytes_received_.load(std::memory_order_relaxed);
+}
+
+std::uint64_t Connection::total_bytes_sent() const noexcept
+{
+    return bytes_sent_.load(std::memory_order_relaxed);
+}
+
+bool Connection::is_expired(
+    std::int64_t now_steady_ms,
+    std::uint64_t idle_timeout_ms,
+    std::uint64_t header_timeout_ms,
+    std::uint64_t body_timeout_ms) const noexcept
+{
+    if (is_closed())
+    {
+        return false;
+    }
+    // Never time out a connection whose request handler is actively executing.
+    if (in_flight_requests_.load(std::memory_order_acquire) > 0)
+    {
+        return false;
+    }
+
+    const auto phase = phase_.load(std::memory_order_acquire);
+    const auto last_activity = last_activity_steady_ms_.load(std::memory_order_acquire);
+    const auto idle_elapsed = now_steady_ms > last_activity
+        ? static_cast<std::uint64_t>(now_steady_ms - last_activity)
+        : 0;
+
+    if (phase == ConnectionPhase::ReadingHeaders && header_timeout_ms > 0)
+    {
+        const auto started = request_started_steady_ms_.load(std::memory_order_acquire);
+        const auto elapsed = (started > 0 && now_steady_ms > started)
+            ? static_cast<std::uint64_t>(now_steady_ms - started)
+            : idle_elapsed;
+        if (elapsed >= header_timeout_ms)
+        {
+            return true;
+        }
+    }
+    else if (phase == ConnectionPhase::ReadingBody && body_timeout_ms > 0)
+    {
+        if (idle_elapsed >= body_timeout_ms)
+        {
+            return true;
+        }
+    }
+    else if (idle_timeout_ms > 0 && idle_elapsed >= idle_timeout_ms)
+    {
+        return true;
+    }
+
+    return false;
+}
+
 std::shared_ptr<Connection> Connection::create(
     IoContext& io_context,
     SOCKET socket,
     RequestHandler request_handler,
     HttpParserLimits parser_limits,
     CloseHandler close_handler,
-    RequestObserver request_observer)
+    RequestObserver request_observer,
+    TaskExecutor* task_executor,
+    ConnectionLimits connection_limits)
 {
     SocketGuard socket_guard(socket);
     if (socket == INVALID_SOCKET || !request_handler)
@@ -187,7 +261,9 @@ std::shared_ptr<Connection> Connection::create(
             std::move(request_handler),
             parser_limits,
             std::move(close_handler),
-            std::move(request_observer)));
+            std::move(request_observer),
+            task_executor,
+            connection_limits));
     socket_guard.release();
 
     if (const auto error = io_context.associate_socket(socket))
@@ -248,6 +324,7 @@ void Connection::close(std::error_code reason) noexcept
         const SOCKET socket = std::exchange(socket_, INVALID_SOCKET);
         if (socket != INVALID_SOCKET)
         {
+            CancelIoEx(reinterpret_cast<HANDLE>(socket), nullptr);
             // Graceful close: FIN after queued bytes instead of an RST that
             // can make the client discard a just-sent close-after-send
             // response when unread pipelined bytes sit in our recv buffer.
@@ -307,7 +384,13 @@ void Connection::on_completion(
             const auto result = parser_.finish();
             if (result.error)
             {
-                if (const auto response_error = queue_response(
+                std::uint64_t sequence = 0;
+                {
+                    std::lock_guard lock(response_order_mutex_);
+                    sequence = next_request_seq_++;
+                }
+                if (const auto response_error = complete_ordered_response(
+                        sequence,
                         make_error_response(*result.error),
                         true))
                 {
@@ -323,6 +406,7 @@ void Connection::on_completion(
         }
 
         bytes_received_.fetch_add(bytes_transferred, std::memory_order_relaxed);
+        update_activity();
         receive_buffer_.commit_write(bytes_transferred);
         if (const auto processing_error = process_received_data())
         {
@@ -353,6 +437,7 @@ void Connection::on_completion(
         if (!completion_error)
         {
             bytes_sent_.fetch_add(bytes_transferred, std::memory_order_relaxed);
+            update_activity();
             send_buffer_.consume(bytes_transferred);
             queued_output_bytes_ -= bytes_transferred;
             completion_error = start_send_locked();
@@ -361,6 +446,10 @@ void Connection::on_completion(
             {
                 close_now = close_after_send_;
                 start_receiving = !close_after_send_;
+                if (start_receiving)
+                {
+                    phase_.store(ConnectionPhase::Idle, std::memory_order_release);
+                }
             }
         }
     }
@@ -473,14 +562,223 @@ std::error_code Connection::queue_response(std::string_view response, bool close
     {
         close_after_send_ = true;
     }
-    if (response.size() > max_queued_output_bytes - queued_output_bytes_)
+    if (response.size() > connection_limits_.max_queued_output_bytes - queued_output_bytes_)
     {
         return std::make_error_code(std::errc::no_buffer_space);
     }
 
     pending_output_.emplace_back(response);
     queued_output_bytes_ += response.size();
+    phase_.store(ConnectionPhase::Writing, std::memory_order_release);
     return start_send_locked();
+}
+
+void Connection::update_activity() noexcept
+{
+    last_activity_steady_ms_.store(steady_now_ms(), std::memory_order_release);
+}
+
+void Connection::update_phase_from_parser() noexcept
+{
+    if (parser_.is_reading_body())
+    {
+        phase_.store(ConnectionPhase::ReadingBody, std::memory_order_release);
+    }
+    else if (parser_.is_in_request())
+    {
+        const auto prev = phase_.exchange(ConnectionPhase::ReadingHeaders, std::memory_order_acq_rel);
+        if (prev != ConnectionPhase::ReadingHeaders)
+        {
+            request_started_steady_ms_.store(steady_now_ms(), std::memory_order_release);
+        }
+    }
+    else if (in_flight_requests_.load(std::memory_order_acquire) == 0)
+    {
+        request_started_steady_ms_.store(0, std::memory_order_release);
+        phase_.store(ConnectionPhase::Idle, std::memory_order_release);
+    }
+}
+
+std::error_code Connection::complete_ordered_response(
+    std::uint64_t sequence,
+    std::string response,
+    bool close_after_send)
+{
+    std::vector<OrderedResponse> ready;
+    {
+        std::lock_guard lock(response_order_mutex_);
+        if (is_closed())
+        {
+            return std::make_error_code(std::errc::operation_canceled);
+        }
+        if (sequence < next_response_seq_)
+        {
+            return {};
+        }
+        pending_responses_.emplace(
+            sequence,
+            OrderedResponse{std::move(response), close_after_send});
+
+        while (!close_scheduled_)
+        {
+            const auto it = pending_responses_.find(next_response_seq_);
+            if (it == pending_responses_.end())
+            {
+                break;
+            }
+            const bool should_close = it->second.close_after_send;
+            ready.push_back(std::move(it->second));
+            pending_responses_.erase(it);
+            ++next_response_seq_;
+            if (should_close)
+            {
+                close_scheduled_ = true;
+                pending_responses_.clear();
+                break;
+            }
+        }
+    }
+
+    for (const auto& item : ready)
+    {
+        if (const auto error = queue_response(item.payload, item.close_after_send))
+        {
+            return error;
+        }
+        requests_served_.fetch_add(1, std::memory_order_relaxed);
+    }
+    return {};
+}
+
+std::error_code Connection::execute_request_inline(
+    const HttpRequest& request,
+    std::uint64_t sequence)
+{
+    in_flight_requests_.fetch_add(1, std::memory_order_acq_rel);
+    const auto started = std::chrono::steady_clock::now();
+    std::string response;
+    bool handler_failed = false;
+    try
+    {
+        response = request_handler_(request);
+    }
+    catch (const std::bad_alloc&)
+    {
+        in_flight_requests_.fetch_sub(1, std::memory_order_acq_rel);
+        throw;
+    }
+    catch (const std::exception& exception)
+    {
+        std::cerr << "HTTP request handler failed: " << exception.what() << '\n';
+        response = make_error_response(HttpStatusCode::InternalServerError);
+        handler_failed = true;
+    }
+    const auto duration_us = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count());
+    in_flight_requests_.fetch_sub(1, std::memory_order_acq_rel);
+
+    if (response.empty())
+    {
+        // An empty handler result would fail queue_response and drop the
+        // connection silently; synthesize a 500 instead.
+        response = make_error_response(HttpStatusCode::InternalServerError);
+        handler_failed = true;
+    }
+    if (request_observer_)
+    {
+        request_observer_(request, response, duration_us);
+    }
+    const bool close_after_response = !request.keep_alive || handler_failed;
+    return complete_ordered_response(sequence, std::move(response), close_after_response);
+}
+
+std::error_code Connection::submit_request_task(HttpRequest request, std::uint64_t sequence)
+{
+    const auto current_pending = in_flight_requests_.load(std::memory_order_acquire);
+    if (current_pending >= connection_limits_.max_pending_requests)
+    {
+        auto busy = make_error_response(HttpStatusCode::ServiceUnavailable);
+        if (request_observer_)
+        {
+            request_observer_(request, busy, 0);
+        }
+        static_cast<void>(complete_ordered_response(sequence, std::move(busy), true));
+        return {};
+    }
+
+    in_flight_requests_.fetch_add(1, std::memory_order_acq_rel);
+    auto self = shared_from_this();
+    const bool submitted = task_executor_->try_submit(
+        [self, req = std::move(request), sequence]() mutable
+        {
+            struct FlightGuard
+            {
+                std::atomic<std::size_t>& counter;
+                ~FlightGuard() { counter.fetch_sub(1, std::memory_order_acq_rel); }
+            } flight_guard{self->in_flight_requests_};
+
+            if (self->is_closed())
+            {
+                return;
+            }
+
+            const auto started = std::chrono::steady_clock::now();
+            std::string response;
+            bool handler_failed = false;
+            try
+            {
+                response = self->request_handler_(req);
+            }
+            catch (const std::exception& exception)
+            {
+                std::cerr << "HTTP request handler failed: " << exception.what() << '\n';
+                response = make_error_response(HttpStatusCode::InternalServerError);
+                handler_failed = true;
+            }
+            catch (...)
+            {
+                std::cerr << "HTTP request handler threw an unknown exception.\n";
+                response = make_error_response(HttpStatusCode::InternalServerError);
+                handler_failed = true;
+            }
+            const auto duration_us = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - started).count());
+
+            if (response.empty())
+            {
+                response = make_error_response(HttpStatusCode::InternalServerError);
+                handler_failed = true;
+            }
+            if (self->request_observer_)
+            {
+                self->request_observer_(req, response, duration_us);
+            }
+            const bool close_after_response = !req.keep_alive || handler_failed;
+            if (const auto err = self->complete_ordered_response(
+                    sequence,
+                    std::move(response),
+                    close_after_response))
+            {
+                if (!self->is_closed())
+                {
+                    self->close(err);
+                }
+            }
+        });
+
+    if (!submitted)
+    {
+        in_flight_requests_.fetch_sub(1, std::memory_order_acq_rel);
+        auto busy = make_error_response(HttpStatusCode::ServiceUnavailable);
+        if (request_observer_)
+        {
+            request_observer_(request, busy, 0);
+        }
+        return complete_ordered_response(sequence, std::move(busy), true);
+    }
+    return {};
 }
 
 std::error_code Connection::process_received_data()
@@ -491,44 +789,34 @@ std::error_code Connection::process_received_data()
         readable.size());
     auto result = parser_.feed(bytes);
     receive_buffer_.consume(readable.size());
+    update_phase_from_parser();
 
     bool close_requested = false;
-    for (const auto& request : result.requests)
+    for (auto& request : result.requests)
     {
-        std::string response;
-        bool handler_failed = false;
-        try
+        std::uint64_t sequence = 0;
         {
-            response = request_handler_(request);
+            std::lock_guard lock(response_order_mutex_);
+            sequence = next_request_seq_++;
         }
-        catch (const std::bad_alloc&)
+
+        const bool client_close = !request.keep_alive;
+        if (task_executor_ != nullptr)
         {
-            throw;
+            if (const auto error = submit_request_task(std::move(request), sequence))
+            {
+                return error;
+            }
         }
-        catch (const std::exception& exception)
+        else
         {
-            std::cerr << "HTTP request handler failed: " << exception.what() << '\n';
-            response = make_error_response(HttpStatusCode::InternalServerError);
-            handler_failed = true;
+            if (const auto error = execute_request_inline(request, sequence))
+            {
+                return error;
+            }
         }
-        if (response.empty())
-        {
-            // An empty handler result would fail queue_response and drop the
-            // connection silently; synthesize a 500 instead.
-            response = make_error_response(HttpStatusCode::InternalServerError);
-            handler_failed = true;
-        }
-        if (request_observer_)
-        {
-            request_observer_(request, response);
-        }
-        const bool close_after_response = !request.keep_alive || handler_failed;
-        if (const auto error = queue_response(response, close_after_response))
-        {
-            return error;
-        }
-        requests_served_.fetch_add(1, std::memory_order_relaxed);
-        if (close_after_response)
+
+        if (client_close)
         {
             close_requested = true;
             break;
@@ -537,7 +825,15 @@ std::error_code Connection::process_received_data()
 
     if (!close_requested && result.error)
     {
-        if (const auto error = queue_response(make_error_response(*result.error), true))
+        std::uint64_t sequence = 0;
+        {
+            std::lock_guard lock(response_order_mutex_);
+            sequence = next_request_seq_++;
+        }
+        if (const auto error = complete_ordered_response(
+                sequence,
+                make_error_response(*result.error),
+                true))
         {
             return error;
         }
@@ -556,7 +852,10 @@ void Connection::mark_close_after_send() noexcept
     {
         std::lock_guard lock(output_mutex_);
         close_after_send_ = true;
-        close_now = !send_pending_ && send_buffer_.empty() && pending_output_.empty();
+        close_now = !send_pending_
+            && send_buffer_.empty()
+            && pending_output_.empty()
+            && in_flight_requests_.load(std::memory_order_acquire) == 0;
     }
     if (close_now)
     {

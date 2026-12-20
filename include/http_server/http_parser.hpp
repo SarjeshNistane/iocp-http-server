@@ -20,7 +20,9 @@ enum class HttpMethod
 enum class HttpStatusCode : std::uint16_t
 {
     InternalServerError = 500,
+    ServiceUnavailable = 503,
     BadRequest = 400,
+    RequestTimeout = 408,
     PayloadTooLarge = 413,
     ExpectationFailed = 417,
     HeaderFieldsTooLarge = 431,
@@ -45,6 +47,7 @@ struct HttpRequest
 
 struct HttpParserLimits
 {
+    std::size_t max_request_line_bytes{8 * 1024};
     std::size_t max_header_bytes{16 * 1024};
     std::size_t max_body_bytes{1024 * 1024};
     std::size_t max_header_count{100};
@@ -74,6 +77,8 @@ public:
     HttpParseResult feed(std::string_view bytes);
     HttpParseResult finish();
     void reset();
+    bool is_in_request() const noexcept;
+    bool is_reading_body() const noexcept;
 
 private:
     enum class State

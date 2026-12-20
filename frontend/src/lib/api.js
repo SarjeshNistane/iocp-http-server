@@ -96,15 +96,53 @@ export function demoTick(demo, pollMs, cores, pushEvent) {
   }
 
   const demoWorkers = Math.max(4, Math.min(64, cores * 2));
+  const demoAppWorkers = Math.max(2, Math.min(32, cores));
+  const totalReqs = demo.counters.requests;
   return {
     status: "ok",
     activeConnections: demo.connections,
     server: { pid: 0, bindAddress: "127.0.0.1", port: 8080, workerCount: demoWorkers, acceptDepth: Math.min(1024, demoWorkers * 4), uptimeMs: Date.now() - demo.startedAtMs, startedAtMs: demo.startedAtMs },
     process: { cpuTimeMs: demo.cpuTimeMs, workingSetBytes: demo.ws, privateBytes: demo.priv, peakWorkingSetBytes: demo.peakWs, handleCount: demo.handles, threadCount: demo.threads },
+    iocp: {
+      workerCount: demoWorkers,
+      acceptDepth: Math.min(1024, demoWorkers * 4),
+      completedOperations: totalReqs * 2 + demo.connections,
+      pendingOperations: demo.connections + 4,
+      pendingReceives: Math.max(1, Math.min(demo.connections, 6)),
+      pendingSends: Math.floor(Math.random() * 2),
+    },
+    executor: {
+      workerCount: demoAppWorkers,
+      activeWorkers: Math.min(demoAppWorkers, Math.floor(Math.random() * (burst ? 4 : 2))),
+      queueSize: burst ? Math.floor(Math.random() * 12) : 0,
+      queueCapacity: 1024,
+      submittedTasks: totalReqs,
+      completedTasks: totalReqs,
+      rejectedTasks: 0,
+      canceledTasks: 0,
+      avgQueueWaitUs: 12 + Math.floor(Math.random() * 18),
+      avgTaskDurationUs: 45 + Math.floor(Math.random() * 60),
+    },
+    limits: {
+      maxConnections: 4096,
+      idleTimeoutMs: 30000,
+      headerTimeoutMs: 10000,
+      bodyTimeoutMs: 30000,
+      maxRequestLineBytes: 8192,
+      maxHeaderBytes: 16384,
+      maxBodyBytes: 1048576,
+    },
     metrics: {
-      requests: demo.counters.requests, errorResponses: demo.counters.errorResponses,
+      requests: totalReqs, errorResponses: demo.counters.errorResponses,
       requestBodyBytes: demo.counters.requestBodyBytes, responseBytesGenerated: demo.counters.responseBytesGenerated,
-      routeTrackingDropped: 0, requestsByRoute: { ...demo.byRoute }, responsesByStatus: { ...demo.byStatus },
+      bytesReceived: demo.counters.requestBodyBytes + totalReqs * 92,
+      bytesSent: demo.counters.responseBytesGenerated,
+      acceptedConnections: Math.max(demo.connections, Math.round(totalReqs / 12)),
+      connectionsRejected: 0,
+      timeoutDisconnects: 0,
+      routeTrackingDropped: 0,
+      latencyUs: { avg: 58, p50: 44, p95: 132, p99: 218, samples: Math.min(512, totalReqs) },
+      requestsByRoute: { ...demo.byRoute }, responsesByStatus: { ...demo.byStatus },
     },
   };
 }
