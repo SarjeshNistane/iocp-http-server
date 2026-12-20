@@ -1,12 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useServer, POLL_PATHS } from "./lib/useServer.js";
-import { Rail, TesterDrawer, CommandPalette, HelpPopover } from "./components/Chrome.jsx";
+import { TopBar, IconRail, TesterDrawer, CommandPalette, HelpPopover } from "./components/Chrome.jsx";
 import { HomeView } from "./components/Rack.jsx";
 import { EventsView, RoutesView, BenchmarkView, ArchitectureView, PerformanceView } from "./components/Views.jsx";
 import { ProjectView, DocsView, TourOverlay, TOUR_STEPS } from "./components/Showcase.jsx";
 
 const VIEW_LABELS = { overview: "overview", project: "project", events: "event feed", routes: "routes", benchmark: "load test", performance: "performance", architecture: "system map", docs: "docs" };
+const PAGE_THEME = {
+  overview: "velocity",
+  performance: "sage",
+  benchmark: "indigo",
+  events: "crimson",
+  routes: "crimson",
+  architecture: "indigo",
+  project: "mint",
+  docs: "mint",
+};
 const EASE_OUT = [0.22, 1, 0.36, 1];
 
 export default function App() {
@@ -180,34 +190,36 @@ export default function App() {
   const visibleEvents = feedPaused ? events.filter((e) => e.seq <= pausedAtSeqRef.current) : events;
 
   return (
-    <div className="chassis">
+    <div className="app-shell" data-page-theme={PAGE_THEME[view] || "velocity"}>
       <a className="skip-link" href="#main">Skip to content</a>
-      <span className="screw screw--tl" aria-hidden="true" />
-      <span className="screw screw--tr" aria-hidden="true" />
-      <span className="screw screw--bl" aria-hidden="true" />
-      <span className="screw screw--br" aria-hidden="true" />
 
-      <Rail
+      <TopBar
         view={view}
         onNav={switchView}
         mode={mode}
         connState={connState}
         onModePill={handleModePill}
-        pollMs={pollMs}
-        setPollMs={setPollMs}
-        paused={paused}
-        onTogglePause={() => { setPaused(!paused); announce(!paused ? "Polling paused." : "Polling resumed."); }}
         onRefresh={handleRefresh}
         refreshing={refreshing}
-        onFire={server.fireHits}
         onTest={() => openTester("GET", "/api/status")}
         onOpenPalette={() => setPaletteOpen(true)}
-        onOpenHelp={() => setHelpOpen(true)}
         eventsCount={visibleEvents.length}
-        onStartTour={startTour}
       />
 
-      <main className="main-content" id="main">
+      <div className="shell-body">
+        <IconRail
+          view={view}
+          onNav={switchView}
+          pollMs={pollMs}
+          setPollMs={setPollMs}
+          paused={paused}
+          onTogglePause={() => { setPaused(!paused); announce(!paused ? "Polling paused." : "Polling resumed."); }}
+          onOpenHelp={() => setHelpOpen(true)}
+          eventsCount={visibleEvents.length}
+          onStartTour={startTour}
+        />
+
+        <main className="main-content" id="main">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={view}
@@ -267,6 +279,7 @@ export default function App() {
           <span>{mode === "demo" ? "demo mode · all values generated in the browser" : connState === "reconnecting" ? "backend unreachable · showing last known data" : "live · browser-measured latency, server-reported counters"}</span>
         </footer>
       </main>
+      </div>
 
       <TesterDrawer
         open={testerOpen}

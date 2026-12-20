@@ -49,7 +49,11 @@ private:
 std::size_t default_worker_count()
 {
     const auto count = std::thread::hardware_concurrency();
-    return count == 0 ? 1 : count;
+    const std::size_t base = count == 0 ? 4 : static_cast<std::size_t>(count);
+    // Real-world headroom: 2x logical cores (clamped [4, 64]) so bursts and
+    // transient handler pauses never starve queued IOCP completions.
+    const std::size_t scaled = base * 2;
+    return scaled < 4 ? 4 : (scaled > 64 ? 64 : scaled);
 }
 
 unsigned int response_status_code(std::string_view response) noexcept
@@ -152,7 +156,10 @@ Server::Server(ServerConfig config, Connection::RequestHandler request_handler)
     }
     if (config_.accept_depth == 0)
     {
-        config_.accept_depth = config_.worker_count;
+        // Pre-post 4x AcceptEx operations per worker (capped at 1024) so sudden
+        // connection bursts are absorbed immediately without listen-backlog drops.
+        const std::size_t depth = config_.worker_count * 4;
+        config_.accept_depth = depth > 1024 ? 1024 : depth;
     }
     if (config_.worker_count == 0 || config_.accept_depth == 0)
     {

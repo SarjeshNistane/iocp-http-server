@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AnimatedNumber, TrafficChart } from "./charts.jsx";
+import { AnimatedNumber, ObsidianRadialGauge, RoundedBarChart, SemiGauge, TrafficChart } from "./charts.jsx";
 import { MetricInfo } from "./Chrome.jsx";
 import { POLL_PATHS } from "../lib/useServer.js";
 import { clock, fmtBytes, fmtRate, hms, num, statusClass } from "../lib/format.js";
@@ -16,49 +16,16 @@ function useTick(ms) {
   return now;
 }
 
-// LED display well: engraved label above an inset dark well with glowing digits.
-function LedDisplay({ label, value, format, sub, tone = "green", badge, info }) {
-  const prevRef = useRef(value);
-  const [pulsing, setPulsing] = useState(false);
+const ArrowIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5 15L15 5M7 5h8v8" />
+  </svg>
+);
 
-  useEffect(() => {
-    if (prevRef.current === value) return;
-    prevRef.current = value;
-    setPulsing(true);
-    const id = setTimeout(() => setPulsing(false), 450);
-    return () => clearTimeout(id);
-  }, [value]);
-
-  return (
-    <div className="led-display">
-      <div className="led-display__label">
-        <span>{label}</span>
-        {info && <MetricInfo label={label}>{info}</MetricInfo>}
-        {badge}
-      </div>
-      <div className={`led-display__well led-display__well--${tone}${pulsing ? " led-display__well--pulse" : ""}`}>
-        <AnimatedNumber value={value} format={format} className="led-display__value tabular" />
-      </div>
-      {sub && <div className="led-display__sub tabular">{sub}</div>}
-    </div>
-  );
-}
-
-const rackContainer = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.055 } },
-};
-const slotVariant = {
-  hidden: { opacity: 0.25, y: 8 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: EASE_OUT } },
-};
-
-// One module per IOCP worker thread. A module's LED lights when a request
-// completed on it recently (deterministic mapping: seq % slots), amber when
-// that request was an error. Activity is derived from the real event feed.
-export function WorkerRack({ workerCount, events }) {
+// One Bento module per IOCP worker thread. Click any module to inspect its last request.
+export function WorkerRack({ workerCount, acceptDepth, activeConnections, events }) {
   const now = useTick(250);
-  const slots = Math.max(1, Math.min(32, workerCount || 12));
+  const slots = Math.max(1, Math.min(64, workerCount || 24));
   const [selectedSlot, setSelectedSlot] = useState(null);
 
   const load = useMemo(() => {
@@ -79,33 +46,55 @@ export function WorkerRack({ workerCount, events }) {
   const inspected = selectedSlot !== null && load[selectedSlot] ? load[selectedSlot] : null;
 
   return (
-    <section className="module rack" aria-label="IOCP worker modules">
+    <section className="bento-card rack" aria-label="IOCP worker modules">
       <div className="module__head">
         <div>
           <div className="module__title-row">
-            <h2>Worker queue</h2>
-            <MetricInfo label="Worker queue">Each module is one IOCP worker thread from a fixed thread pool. A module lights when a request completed on it within the last 2.5s (mapped deterministically from the event sequence); amber means that request was an error. Click any module to inspect its last handled request.</MetricInfo>
+            <h2>Worker Pools &amp; Concurrency</h2>
+            <MetricInfo label="Worker Pools">This server runs a fixed IOCP Worker Thread Pool (default: logical cores, max 256) paired with an AcceptEx Pre-Posted Socket Pool (default: worker count, max 1024) and per-connection keep-alive buffers. Each tile represents one IOCP worker thread.</MetricInfo>
           </div>
-          <p className="module__sub">One module per IOCP worker thread · click a module to inspect</p>
+          <p className="module__sub">All project pools · click any worker module to inspect its last request</p>
         </div>
         <span className="module__tag tabular">{activeCount}/{slots} active</span>
       </div>
-      <motion.div
-        className="worker-grid"
-        variants={rackContainer}
-        initial="hidden"
-        animate="show"
-        role="group"
-        aria-label={`${activeCount} of ${slots} IOCP worker modules handled requests recently`}
-      >
+      <div className="pool-summary-strip tabular" aria-label="Server pools overview">
+        <div className="pool-summary-chip">
+          <span className="pool-summary-chip__dot pool-summary-chip__dot--good" />
+          <div>
+            <strong>IOCP Worker Pool</strong>
+            <small>{slots} threads (2× cores · max 256)</small>
+          </div>
+        </div>
+        <div className="pool-summary-chip">
+          <span className="pool-summary-chip__dot pool-summary-chip__dot--accent" />
+          <div>
+            <strong>AcceptEx Queue</strong>
+            <small>{acceptDepth ?? slots * 4} pre-posted (4× workers · max 1024)</small>
+          </div>
+        </div>
+        <div className="pool-summary-chip">
+          <span className="pool-summary-chip__dot pool-summary-chip__dot--dark" />
+          <div>
+            <strong>Active Connections</strong>
+            <small>{num(activeConnections ?? 0)} open · 2 MiB send cap</small>
+          </div>
+        </div>
+        <div className="pool-summary-chip">
+          <span className="pool-summary-chip__dot pool-summary-chip__dot--muted" />
+          <div>
+            <strong>Event Ring Buffer</strong>
+            <small>{Math.min(120, events.length)} / 120 slots</small>
+          </div>
+        </div>
+      </div>
+      <div className="worker-grid" role="group" aria-label={`${activeCount} of ${slots} IOCP worker modules active`}>
         {load.map((slot, i) => {
           const isSelected = selectedSlot === i;
           return (
-            <motion.button
+            <button
               key={i}
               type="button"
               className={`worker-slot${isSelected ? " is-selected" : ""}`}
-              variants={slotVariant}
               aria-pressed={isSelected}
               onClick={() => setSelectedSlot(isSelected ? null : i)}
             >
@@ -121,11 +110,11 @@ export function WorkerRack({ workerCount, events }) {
                   transition={{ type: "spring", stiffness: 160, damping: 26 }}
                 />
               </span>
-              <span className="worker-slot__count tabular">{slot.count || ""}</span>
-            </motion.button>
+              <span className="worker-slot__count tabular">{slot.count ? `${slot.count} req` : "idle"}</span>
+            </button>
           );
         })}
-      </motion.div>
+      </div>
       <AnimatePresence>
         {inspected && (
           <motion.div
@@ -148,20 +137,21 @@ export function WorkerRack({ workerCount, events }) {
   );
 }
 
-// The request log as a line-printer strip: newest lines print in at the top.
+// Streaming request activity feed
 export function LogPrinter({ events, hidePolls, setHidePolls, onNav, onProbe404, isDemo, port = 8080 }) {
   const [expandedSeq, setExpandedSeq] = useState(null);
-  const rows = events.filter((e) => !hidePolls || !POLL_PATHS.has(e.target)).slice(0, 11);
+  const rows = events.filter((e) => !hidePolls || !POLL_PATHS.has(e.target)).slice(0, 8);
   return (
-    <section className="module logprinter" aria-label="Request log">
+    <section className="bento-card logprinter" aria-label="Request log">
       <div className="module__head">
         <div>
           <div className="module__title-row">
-            <h2>Request log</h2>
-            <MetricInfo label="Request log">The server records every handled request (method, path, status, byte sizes) into a 120-entry ring buffer at GET /api/events. Sequence gaps appear when Hide-polls filters out the dashboard's own polling — that is expected, not data loss.</MetricInfo>
+            <h2>Request Activity</h2>
+            <MetricInfo label="Request Activity">The server records every handled request into a 120-entry ring buffer at GET /api/events. Sequence gaps occur when dashboard polls are hidden.</MetricInfo>
           </div>
-          <p className="module__sub">{isDemo ? "Simulated lines · generated in browser" : "Printed by the server as requests complete"} · click any row to inspect</p>
+          <p className="module__sub">{isDemo ? "Simulated requests generated in browser" : "Live server event ring"} · click a row for details</p>
         </div>
+        <button className="ghost-btn ghost-btn--sm" type="button" onClick={() => onNav("events")}>Full log</button>
       </div>
       <div className="logprinter__strip" aria-label="Recent server events">
         <AnimatePresence initial={false}>
@@ -172,10 +162,10 @@ export function LogPrinter({ events, hidePolls, setHidePolls, onNav, onProbe404,
                 key={e.seq}
                 className={`log-row${isExpanded ? " log-row--expanded" : ""}`}
                 layout
-                initial={{ opacity: 0, y: -6 }}
+                initial={{ opacity: 0, y: -5 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.3, ease: EASE_OUT }}
+                transition={{ duration: 0.22, ease: EASE_OUT }}
               >
                 <button
                   type="button"
@@ -187,7 +177,7 @@ export function LogPrinter({ events, hidePolls, setHidePolls, onNav, onProbe404,
                   <span className={`method-tag method-tag--${e.method}`}>{e.method}</span>
                   <span className="log-line__target"><strong>{e.target}</strong></span>
                   <span className={`status-badge ${statusClass(e.status)}`}>{e.status}</span>
-                  <span className="log-line__time tabular">{clock(e.timestampMs)}</span>
+                  <span className="log-line__time tabular">{e.durationUs != null ? `${(e.durationUs / 1000).toFixed(2)}ms` : clock(e.timestampMs)}</span>
                 </button>
                 <AnimatePresence>
                   {isExpanded && (
@@ -202,7 +192,8 @@ export function LogPrinter({ events, hidePolls, setHidePolls, onNav, onProbe404,
                       <div className="log-detail__item"><em>TARGET</em><strong>{e.target}</strong></div>
                       <div className="log-detail__item"><em>STATUS</em><span className={`status-badge ${statusClass(e.status)}`}>{e.status}</span></div>
                       <div className="log-detail__item"><em>REQ BYTES</em><strong>{fmtBytes(e.requestBodyBytes ?? 0)}</strong></div>
-                      <div className="log-detail__item"><em>RESP BYTES</em><strong>{fmtBytes(e.responseBytes ?? 0)}</strong></div>
+                      <div className="log-detail__item"><em>RESP BYTES</em><strong>{fmtBytes(e.responseBytes)}</strong></div>
+                      <div className="log-detail__item"><em>HANDLER</em><strong>{e.durationUs != null ? `${(e.durationUs / 1000).toFixed(2)} ms` : "—"}</strong></div>
                       <div className="log-detail__item"><em>TIME</em><strong>{clock(e.timestampMs)}</strong></div>
                     </motion.div>
                   )}
@@ -217,42 +208,39 @@ export function LogPrinter({ events, hidePolls, setHidePolls, onNav, onProbe404,
         <label className="check-label">
           <input type="checkbox" checked={hidePolls} onChange={(e) => setHidePolls(e.target.checked)} /> Hide dashboard polls
         </label>
-        <button className="ghost-btn ghost-btn--sm" type="button" onClick={() => onProbe404?.()} title="Send one request to an unknown path so you can watch a 404 print here">
-          Probe a 404
+        <button className="ghost-btn ghost-btn--sm" type="button" onClick={() => onProbe404?.()} title="Send one request to an unknown path to watch a 404">
+          Probe 404
         </button>
-        <button className="ghost-btn ghost-btn--sm" type="button" onClick={() => onNav("events")}>Full log</button>
       </div>
       <div className="try-box" aria-label="Try it yourself from a terminal">
-        <span className="try-box__label">Try it — then watch this log</span>
+        <span className="try-box__label">Quick cURL Test</span>
         <code>$ curl http://127.0.0.1:{port}/health</code>
         <code>$ curl -X POST -d 'hello iocp' http://127.0.0.1:{port}/echo</code>
-        <code>$ curl http://127.0.0.1:{port}/api/connections</code>
       </div>
     </section>
   );
 }
 
-// Every open TCP socket on the IOCP right now, from GET /api/connections:
-// peer endpoint, age, requests served and byte counters ticking live.
+// Live open TCP sockets table
 export function LiveSockets({ connections }) {
   const [selectedPeer, setSelectedPeer] = useState(null);
-  const rows = (connections || []).slice(0, 8);
+  const rows = (connections || []).slice(0, 6);
   const selected = rows.find((c, i) => (c.remoteEndpoint || `socket-${i}`) === selectedPeer) || null;
 
   return (
-    <section className="module sockets-module" aria-label="Live sockets">
+    <section className="bento-card sockets-module" aria-label="Live sockets">
       <div className="module__head">
         <div>
           <div className="module__title-row">
-            <h2>Live sockets</h2>
-            <MetricInfo label="Live sockets">Every open TCP socket associated with the completion port, sampled from GET /api/connections each poll. Counts, ages and byte counters are tracked per connection by the server (bytes received on WSARecv completions, bytes sent on WSASend). In demo mode these peers are simulated.</MetricInfo>
+            <h2>Live Sockets</h2>
+            <MetricInfo label="Live Sockets">Every open TCP socket associated with the completion port, sampled from GET /api/connections each poll. In demo mode these peers are simulated.</MetricInfo>
           </div>
-          <p className="module__sub">Open a terminal, loop some curl requests, and watch a row appear here · click a socket to inspect</p>
+          <p className="module__sub">Active TCP peers on the IOCP completion port</p>
         </div>
         <span className="module__tag tabular">{rows.length} open</span>
       </div>
       <div className="sockets-head tabular" aria-hidden="true">
-        <span>PEER</span><span>AGE</span><span>REQUESTS</span><span>BYTES IN</span><span>BYTES OUT</span>
+        <span>Peer</span><span>Age</span><span>Reqs</span><span>In</span><span>Out</span>
       </div>
       <div className="sockets-list">
         <AnimatePresence initial={false}>
@@ -267,21 +255,21 @@ export function LiveSockets({ connections }) {
                 aria-pressed={isSelected}
                 onClick={() => setSelectedPeer(isSelected ? null : key)}
                 layout
-                initial={{ opacity: 0, y: -6 }}
+                initial={{ opacity: 0, y: -4 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.25, ease: EASE_OUT }}
+                transition={{ duration: 0.2, ease: EASE_OUT }}
               >
                 <span className="socket-row__peer">{c.remoteEndpoint || "—"}</span>
-                <span>{hms(c.ageMs)}</span>
-                <span>{num(c.requestsServed)}</span>
-                <span>{fmtBytes(c.bytesIn)}</span>
+                <span className="muted-text">{hms(c.ageMs)}</span>
+                <span><strong>{num(c.requestsServed)}</strong></span>
+                <span className="muted-text">{fmtBytes(c.bytesIn)}</span>
                 <span>{fmtBytes(c.bytesOut)}</span>
               </motion.button>
             );
           })}
         </AnimatePresence>
-        {!rows.length && <p className="feed-empty">No open sockets right now (this panel polls every second, so rows appear and vanish quickly).</p>}
+        {!rows.length && <p className="feed-empty">No open sockets right now.</p>}
       </div>
       <AnimatePresence>
         {selected && (
@@ -304,8 +292,9 @@ export function LiveSockets({ connections }) {
   );
 }
 
+// Flagship Light-Mode Bento Grid Overview
 export function HomeView({
-  mode, connState, status, history, events, connections, lastPollMs, cores,
+  mode, connState, status, history, events, connections, lastPollMs,
   hidePolls, setHidePolls, onNav, onFire, metric, setMetric, sessionStart,
 }) {
   const now = useTick(1000);
@@ -315,129 +304,206 @@ export function HomeView({
   const s = status?.server;
   const last = history[history.length - 1] || {};
   const errRate = m?.requests ? (m.errorResponses / m.requests) * 100 : 0;
-  const simBadge = isDemo ? <span className="led-badge">SIM</span> : null;
+  const healthPct = Math.max(0, Math.min(100, 100 - errRate));
+
+  const workerSlots = Math.max(1, Math.min(64, s?.workerCount || 24));
+  const activeWorkers = useMemo(() => {
+    const active = new Set();
+    for (const e of events) {
+      if (now - e.timestampMs <= 2500) active.add(((e.seq % workerSlots) + workerSlots) % workerSlots);
+    }
+    return active.size;
+  }, [events, now, workerSlots]);
+  const workerPct = Math.round((activeWorkers / workerSlots) * 100);
+
+  const routeEntries = useMemo(() => {
+    return Object.entries(m?.requestsByRoute || {}).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  }, [m]);
 
   const sub = mode === "checking"
     ? "Connecting to the C++ backend…"
     : mode === "demo"
-      ? "No C++ backend answered — this is a simulation generated in your browser. Run http_server.exe locally to see real data."
+      ? "Simulated telemetry running in-browser. Launch http_server.exe locally to stream live IOCP metrics."
       : connState === "reconnecting"
-        ? "Live backend unreachable — showing last known data and retrying every second."
-        : "Real counters and events from the running server. Open a terminal and curl it — watch the log printer respond.";
+        ? "Backend unreachable — showing last known telemetry while retrying."
+        : "Real-time counters, sockets, and request logs from your Windows IOCP HTTP/1.1 server.";
 
   return (
-    <div className="home-grid">
-      <div className="home-head">
+    <div className="bento-overview">
+      {/* Page Title & Live Meta Pills */}
+      <div className="hero-header">
         <div>
-          <h1>{s ? `Unit ${s.port}` : "Server unit"}</h1>
+          <h1>{s ? `Unit ${s.port} Dashboard` : "Server Dashboard"}</h1>
           <p className="view-sub">{sub}</p>
         </div>
-        <div className="home-head__meta tabular">
-          <span>LISTEN <strong>{s ? `${s.bindAddress}:${s.port}` : "—"}</strong></span>
-          <span>PID <strong>{s ? (isDemo ? "SIM" : s.pid) : "—"}</strong></span>
-          <span>UP <strong>{s?.startedAtMs ? hms(now - s.startedAtMs) : "—"}</strong></span>
-          <span>SESSION <strong>{hms(now - sessionStart)}</strong></span>
-          <span>POLL <strong>{lastPollMs == null ? "—" : `${lastPollMs.toFixed(1)} ms`}</strong></span>
+        <div className="hero-meta-pills tabular">
+          <span className="meta-pill">Listen <strong>{s ? `${s.bindAddress}:${s.port}` : "—"}</strong></span>
+          <span className="meta-pill">PID <strong>{s ? (isDemo ? "SIM" : s.pid) : "—"}</strong></span>
+          <span className="meta-pill">Up <strong>{s?.startedAtMs ? hms(now - s.startedAtMs) : "—"}</strong></span>
+          <span className="meta-pill">Session <strong>{hms(now - sessionStart)}</strong></span>
+          <span className="meta-pill">Poll <strong>{lastPollMs == null ? "—" : `${lastPollMs.toFixed(1)} ms`}</strong></span>
         </div>
       </div>
 
-      <div className="quick-fire" role="region" aria-label="Quick request triggers">
-        <span className="quick-fire__label">DISPATCH</span>
-        <div className="quick-fire__actions">
-          <button type="button" className="quick-fire__btn" onClick={() => onFire(1, false)}>GET /health</button>
-          <button type="button" className="quick-fire__btn" onClick={() => onFire(1, true)}>GET /missing (404)</button>
-          <button type="button" className="quick-fire__btn quick-fire__btn--accent" onClick={() => onFire(25, false)}>Burst ×25</button>
-          <button type="button" className="quick-fire__btn" onClick={() => onNav("routes")}>Test routes…</button>
+      {/* Pill Quick-Dispatch Strip — Instant Proof of Speed */}
+      <div className="dispatch-strip" role="region" aria-label="Quick request triggers">
+        <div className="dispatch-strip__left">
+          <span className="dispatch-strip__label">Proof of Speed</span>
+          <button type="button" className="ghost-btn ghost-btn--sm" onClick={() => onFire(1, false)}>GET /health</button>
+          <button type="button" className="ghost-btn ghost-btn--sm" onClick={() => onFire(1, true)}>Probe 404</button>
+          <button type="button" className="coral-btn" style={{ height: 30, padding: "0 14px", fontSize: 12 }} onClick={() => onFire(25, false)}>Burst ×25</button>
+          <button type="button" className="primary-btn" style={{ height: 30, padding: "0 14px", fontSize: 12 }} onClick={() => onFire(100, false)}>Stress ×100</button>
+        </div>
+        <div className="dispatch-strip__left">
+          <button type="button" className="ghost-btn ghost-btn--sm" onClick={() => onNav("routes")}>Explore Routes</button>
+          <button type="button" className="ghost-btn ghost-btn--sm" onClick={() => onNav("benchmark")}>Full Load Test →</button>
         </div>
       </div>
 
-      <div className="led-row">
-        <LedDisplay
-          label="Total requests"
-          value={m?.requests ?? 0}
-          format={num}
-          sub={Number.isFinite(last.rps) ? `+${fmtRate(last.rps, " req/s")} at last poll` : "since process start"}
-          badge={simBadge}
-          info="Every request the server finishes counts once. Live source: GET /api/status → metrics.requests (process-lifetime total)."
-        />
-        <LedDisplay
-          label="Throughput"
-          value={Number.isFinite(last.bps) ? last.bps : 0}
-          format={(v) => fmtBytes(v)}
-          sub={`total generated ${m ? fmtBytes(m.responseBytesGenerated) : "—"}`}
-          tone="amber"
-          badge={simBadge}
-          info="Response bytes generated per second, derived from counter growth between polls (metrics.responseBytesGenerated). It is generated volume, not NIC throughput."
-        />
-        <LedDisplay
-          label="Error rate"
-          value={errRate}
-          format={(v) => `${v.toFixed(1)}%`}
-          sub={m ? `${num(m.errorResponses)} errors of ${num(m.requests)}` : "—"}
-          tone={errRate > 5 ? "red" : "green"}
-          badge={simBadge}
-          info="Share of all responses with status 4xx/5xx since process start (errorResponses ÷ requests) — not a rolling-window rate."
-        />
-        <LedDisplay
-          label="Connections"
-          value={status?.activeConnections ?? 0}
-          format={num}
-          sub={isDemo ? "simulated snapshot" : "live · GET /api/status"}
-          badge={simBadge}
-          info="Sockets currently open on the IOCP completion port. The dashboard's own polling briefly opens connections too."
-        />
-        <div className="led-display led-display--proc">
-          <div className="led-display__label"><span>Process</span></div>
-          <div className="proc-readout tabular">
-            <span><em>CPU</em><strong>{Number.isFinite(last.cpu) ? `${last.cpu.toFixed(1)}%` : "—"}</strong></span>
-            <span><em>WORKING SET</em><strong>{p ? fmtBytes(p.workingSetBytes) : "—"}</strong></span>
-            <span><em>THREADS</em><strong>{p ? num(p.threadCount) : "—"}</strong></span>
-            <span><em>HANDLES</em><strong>{p ? num(p.handleCount) : "—"}</strong></span>
-            <span><em>PRIVATE</em><strong>{p ? fmtBytes(p.privateBytes) : "—"}</strong></span>
-            <span><em>RESP BYTES</em><strong>{m ? fmtBytes(m.responseBytesGenerated) : "—"}</strong></span>
+      {/* Row 1: Hero Bento KPI Strip (12 columns) */}
+      <div className="bento-grid-12 led-row">
+        {/* Hero Card 1: Total Requests */}
+        <section className="bento-card hero-kpi col-3">
+          <div className="hero-kpi__top">
+            <span className="hero-kpi__label">
+              Total Requests
+              <MetricInfo label="Total Requests">Lifetime total of handled requests from GET /api/status → metrics.requests.</MetricInfo>
+            </span>
+            <button type="button" className="card-arrow-btn" onClick={() => onNav("events")} aria-label="Open event feed"><ArrowIcon /></button>
           </div>
-        </div>
+          <AnimatedNumber value={m?.requests ?? 0} format={num} className="hero-kpi__val tabular" />
+          <div className="hero-kpi__foot">
+            <span className="delta-pill delta-pill--good tabular">
+              {Number.isFinite(last.rps) ? `+${fmtRate(last.rps, " req/s")}` : "Active"}
+            </span>
+            {isDemo && <span className="sim-pill">SIM</span>}
+          </div>
+        </section>
+
+        {/* Hero Card 2: Signature Obsidian Spotlight Card */}
+        <section className="bento-card bento-card--obsidian hero-kpi col-3">
+          <div className="hero-kpi__top">
+            <span className="hero-kpi__label">
+              Live Throughput
+              <MetricInfo label="Live Throughput">Response bytes generated per second, derived between polls.</MetricInfo>
+            </span>
+            <button type="button" className="card-arrow-btn card-arrow-btn--dark" onClick={() => onNav("performance")} aria-label="Open performance"><ArrowIcon /></button>
+          </div>
+          <AnimatedNumber value={Number.isFinite(last.bps) ? last.bps : 0} format={fmtBytes} className="hero-kpi__val tabular" />
+          <div className="hero-kpi__foot">
+            <span className="delta-pill delta-pill--dark tabular">
+              {num(status?.activeConnections ?? 0)} open · {s?.acceptDepth ?? "—"} AcceptEx
+            </span>
+            {isDemo && <span className="sim-pill">SIM</span>}
+          </div>
+        </section>
+
+        {/* Hero Card 3: Segmented Semi-Circle Health Gauge */}
+        <section className="bento-card col-3" style={{ gap: 8, alignContent: "center" }}>
+          <div className="hero-kpi__top">
+            <span className="hero-kpi__label">Response Health</span>
+            <span className={`delta-pill ${errRate > 5 ? "delta-pill--bad" : "delta-pill--coral"} tabular`}>
+              {errRate.toFixed(1)}% err
+            </span>
+          </div>
+          <SemiGauge
+            pct={healthPct}
+            valueLabel={`${healthPct.toFixed(1)}%`}
+            caption={m ? `${num(m.errorResponses)} errors of ${num(m.requests)}` : "Waiting…"}
+          />
+        </section>
+
+        {/* Hero Card 4: Process Stats Nested Bento Grid (includes Peak RSS & Ingress Bytes) */}
+        <section className="bento-card col-3" style={{ gap: 10 }}>
+          <div className="hero-kpi__top">
+            <span className="hero-kpi__label">Engine Telemetry</span>
+            {isDemo && <span className="sim-pill">SIM</span>}
+          </div>
+          <div className="proc-bento-grid tabular">
+            <div className="proc-mini"><em>CPU</em><strong>{Number.isFinite(last.cpu) ? `${last.cpu.toFixed(1)}%` : "—"}</strong></div>
+            <div className="proc-mini"><em>Threads</em><strong>{p ? num(p.threadCount) : "—"}</strong></div>
+            <div className="proc-mini"><em>Peak RSS</em><strong>{p ? fmtBytes(p.peakWorkingSetBytes) : "—"}</strong></div>
+            <div className="proc-mini"><em>Body In</em><strong>{m ? fmtBytes(m.requestBodyBytes) : "—"}</strong></div>
+            <div className="proc-mini"><em>Handles</em><strong>{p ? num(p.handleCount) : "—"}</strong></div>
+            <div className="proc-mini"><em>Dropped</em><strong>{m ? num(m.routeTrackingDropped ?? 0) : "—"}</strong></div>
+          </div>
+        </section>
       </div>
 
-      <LiveSockets connections={connections} />
-
-      <div className="home-main">
-        <div className="home-main__left">
-          <WorkerRack workerCount={s?.workerCount} events={events} />
-          <section className="module chart-module" aria-label="Traffic chart">
-            <div className="module__head">
-              <div>
-                <div className="module__title-row">
-                  <h2>Traffic oscilloscope</h2>
-                  <MetricInfo label="Traffic oscilloscope">Each point is counter growth between two polls divided by elapsed seconds, for the metric selected above. Vertical scale auto-fits the window (tick labels at right). Spikes usually mean a burst: try Fire 25 test hits. Hover, or focus the chart and use arrow keys, to inspect a sample.</MetricInfo>
-                </div>
-                <p className="module__sub">{isDemo ? "Simulated rate · generated in browser" : "Derived from server counters between polls"}</p>
-              </div>
-              <div className="segmented" role="group" aria-label="Traffic metric">
-                {[["rps", "REQ/S", "dot--req"], ["bps", "BYTES/S", "dot--bytes"], ["eps", "ERR/S", "dot--err"]].map(([key, label, dot]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={`segmented__btn${metric === key ? " is-active" : ""}`}
-                    aria-pressed={metric === key}
-                    onClick={() => setMetric(key)}
-                  >
-                    {metric === key && (
-                      <motion.span className="segmented__pill" layoutId="metric-pill" transition={{ type: "spring", stiffness: 480, damping: 40 }} aria-hidden="true" />
-                    )}
-                    <span className={`dot ${dot}`} aria-hidden="true" />
-                    <span className="segmented__label">{label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="chart-well">
-              <TrafficChart history={history} metric={metric} />
-            </div>
-          </section>
+      {/* Row 2: WORKER QUEUES FRONT & CENTER (8 cols) + Obsidian Utilization Ring (4 cols) */}
+      <div className="bento-grid-12">
+        <div className="col-8">
+          <WorkerRack
+            workerCount={s?.workerCount}
+            acceptDepth={s?.acceptDepth}
+            activeConnections={status?.activeConnections}
+            events={events}
+          />
         </div>
 
-        <div className="home-main__right">
+        <section className="bento-card bento-card--obsidian col-4" style={{ alignContent: "space-between" }} aria-label="Worker utilization ring">
+          <div className="module__head">
+            <div>
+              <h2>Worker Utilization</h2>
+              <p className="module__sub">{activeWorkers} of {workerSlots} IOCP threads active</p>
+            </div>
+            <span className="delta-pill delta-pill--dark tabular">{s?.acceptDepth ?? workerSlots} AcceptEx</span>
+          </div>
+          <ObsidianRadialGauge
+            pct={workerPct}
+            label={`${workerPct}%`}
+            sublabel="Active pool"
+          />
+          <div className="hero-kpi__foot">
+            <span className="hero-kpi__sub tabular">Private: {p ? fmtBytes(p.privateBytes) : "—"}</span>
+            <button type="button" className="ghost-btn ghost-btn--sm" style={{ background: "rgba(255,255,255,0.1)", borderColor: "rgba(255,255,255,0.16)", color: "#fff" }} onClick={() => onNav("architecture")}>
+              System map
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Row 3: Traffic Area Chart (12 cols) */}
+      <div className="bento-grid-12">
+        <section className="bento-card chart-module col-12" aria-label="Traffic chart">
+          <div className="module__head">
+            <div>
+              <div className="module__title-row">
+                <h2>Traffic Oscilloscope</h2>
+                <MetricInfo label="Traffic Oscilloscope">Counter growth between polls divided by elapsed seconds. Hover or use arrow keys to inspect any sample.</MetricInfo>
+              </div>
+              <p className="module__sub">{isDemo ? "Simulated live rate · generated in browser" : "Derived from live server counters"}</p>
+            </div>
+            <div className="segmented" role="group" aria-label="Traffic metric">
+              {[["rps", "REQ/S", "dot--req"], ["bps", "BYTES/S", "dot--bytes"], ["eps", "ERR/S", "dot--err"]].map(([key, label, dot]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`segmented__btn${metric === key ? " is-active" : ""}`}
+                  aria-pressed={metric === key}
+                  onClick={() => setMetric(key)}
+                >
+                  {metric === key && (
+                    <motion.span className="segmented__pill" layoutId="metric-pill" transition={{ type: "spring", stiffness: 480, damping: 40 }} aria-hidden="true" />
+                  )}
+                  <span className={`dot ${dot}`} aria-hidden="true" />
+                  <span className="segmented__label">{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="chart-well">
+            <TrafficChart history={history} metric={metric} />
+          </div>
+        </section>
+      </div>
+
+      {/* Row 4: Live Sockets (6 cols) + Request Activity (6 cols) */}
+      <div className="bento-grid-12">
+        <div className="col-6">
+          <LiveSockets connections={connections} />
+        </div>
+        <div className="col-6">
           <LogPrinter
             events={events}
             hidePolls={hidePolls}
@@ -447,50 +513,115 @@ export function HomeView({
             isDemo={isDemo}
             port={s?.port ?? 8080}
           />
-          <section className="module" aria-label="Requests by route and status">
-            <div className="module__head">
-              <div>
-                <h2>Route tally</h2>
-                <p className="module__sub">Server-side counters, process lifetime</p>
-              </div>
-              <button className="ghost-btn ghost-btn--sm" type="button" onClick={() => onNav("routes")}>All routes</button>
-            </div>
-            <div className="route-bars">
-              {m && Object.entries(m.requestsByRoute || {}).length > 0 ? (
-                Object.entries(m.requestsByRoute).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([path, count]) => (
-                  <div key={path}>
-                    <div className="route-bar__row">
-                      <span>{path}</span>
-                      <span className="tabular">{num(count)} · {m.requests ? ((count / m.requests) * 100).toFixed(1) : 0}%</span>
-                    </div>
-                    <div className="route-bar__track">
-                      <motion.div
-                        className="route-bar__fill"
-                        animate={{ width: `${(count / Math.max(1, ...Object.values(m.requestsByRoute))) * 100}%` }}
-                        transition={{ type: "spring", stiffness: 120, damping: 26 }}
-                      />
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <span className="muted-text">No requests recorded yet.</span>
-              )}
-            </div>
-            <h3 className="sub-head">Responses by status</h3>
-            <div className="status-chips">
-              {m && Object.entries(m.responsesByStatus || {}).length > 0 ? (
-                Object.entries(m.responsesByStatus)
-                  .sort((a, b) => Number(a[0]) - Number(b[0]))
-                  .map(([code, count]) => (
-                    <span key={code} className={`status-badge ${statusClass(Number(code))}`}>{code} × {num(count)}</span>
-                  ))
-              ) : (
-                <span className="muted-text">Waiting for telemetry…</span>
-              )}
-            </div>
-          </section>
         </div>
       </div>
+
+      {/* Row 5: Route Distribution Rounded Bar Chart (8 cols) + Status Breakdown (4 cols) */}
+      <div className="bento-grid-12">
+        <section className="bento-card col-8" aria-label="Route hit distribution">
+          <div className="module__head">
+            <div>
+              <h2>Route Distribution</h2>
+              <p className="module__sub">Top endpoints ranked by lifetime hit count</p>
+            </div>
+            <button className="ghost-btn ghost-btn--sm" type="button" onClick={() => onNav("routes")}>All routes</button>
+          </div>
+          <RoundedBarChart entries={routeEntries} />
+        </section>
+
+        <section className="bento-card col-4" aria-label="Responses by status">
+          <div className="module__head">
+            <div>
+              <h2>Status Codes</h2>
+              <p className="module__sub">Lifetime responses by class</p>
+            </div>
+          </div>
+          <div className="route-bars">
+            {m && Object.entries(m.responsesByStatus || {}).length > 0 ? (
+              (() => {
+                const entries = Object.entries(m.responsesByStatus).sort((a, b) => Number(a[0]) - Number(b[0]));
+                const totalResp = entries.reduce((sum, [, c]) => sum + c, 0) || 1;
+                return entries.map(([code, count]) => {
+                  const pct = (count / totalResp) * 100;
+                  const tone = Number(code) >= 500 ? "err" : Number(code) >= 400 ? "warn" : "ok";
+                  return (
+                    <div key={code}>
+                      <div className="route-bar__row">
+                        <span className={`status-badge ${statusClass(Number(code))}`}>{code}</span>
+                        <span className="tabular">{num(count)} · {pct.toFixed(1)}%</span>
+                      </div>
+                      <div className="route-bar__track">
+                        <motion.div
+                          className={`route-bar__fill route-bar__fill--${tone}`}
+                          animate={{ width: `${Math.max(2, pct)}%` }}
+                          transition={{ type: "spring", stiffness: 120, damping: 26 }}
+                        />
+                      </div>
+                    </div>
+                  );
+                });
+              })()
+            ) : (
+              <span className="muted-text">Waiting for telemetry…</span>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Row 6: Feature Showcase Grid (Surfacing Every Capability & Multi-Theme View) */}
+      <section className="bento-card" aria-label="Server capabilities showcase">
+        <div className="module__head">
+          <div>
+            <h2>Core Server Capabilities</h2>
+            <p className="module__sub">Jump straight into any specialized engineering view</p>
+          </div>
+          <span className="theme-tag">5 Distinct Themes</span>
+        </div>
+        <div className="showcase-grid">
+          <button type="button" className="showcase-tile" onClick={() => onNav("performance")}>
+            <div className="showcase-tile__head">
+              <strong>Performance &amp; Telemetry</strong>
+              <span className="showcase-tile__metric">Obsidian</span>
+            </div>
+            <p>Dark oscilloscope console for connections, CPU, response bytes/s, and ingress body bytes/s.</p>
+          </button>
+          <button type="button" className="showcase-tile" onClick={() => onNav("benchmark")}>
+            <div className="showcase-tile__head">
+              <strong>Concurrency Load Tester</strong>
+              <span className="showcase-tile__metric">p50/p95/p99</span>
+            </div>
+            <p>Fire 50–500 parallel requests with up to 50 concurrent workers and watch latency live.</p>
+          </button>
+          <button type="button" className="showcase-tile" onClick={() => onNav("events")}>
+            <div className="showcase-tile__head">
+              <strong>Event Ring &amp; Handler Timings</strong>
+              <span className="showcase-tile__metric">120 ring</span>
+            </div>
+            <p>Editorial Crimson feed showing method, status, bytes, and server durationUs timings with CSV export.</p>
+          </button>
+          <button type="button" className="showcase-tile" onClick={() => onNav("routes")}>
+            <div className="showcase-tile__head">
+              <strong>All 6 HTTP Endpoints</strong>
+              <span className="showcase-tile__metric">/api/*</span>
+            </div>
+            <p>Live hit counts, share bars, cURL snippets, and /api/connections socket inspection.</p>
+          </button>
+          <button type="button" className="showcase-tile" onClick={() => onNav("architecture")}>
+            <div className="showcase-tile__head">
+              <strong>IOCP Pipeline &amp; Simulator</strong>
+              <span className="showcase-tile__metric">Studio Indigo</span>
+            </div>
+            <p>Step through AcceptEx → IOCP Queue → HttpParser → Router → WSASend with a live request.</p>
+          </button>
+          <button type="button" className="showcase-tile" onClick={() => onNav("docs")}>
+            <div className="showcase-tile__head">
+              <strong>Docs &amp; Build Reference</strong>
+              <span className="showcase-tile__metric">Nordic Mint</span>
+            </div>
+            <p>Zero-dependency C++20 build commands, protocol limits, and copyable cURL examples.</p>
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

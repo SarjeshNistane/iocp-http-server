@@ -95,10 +95,11 @@ export function demoTick(demo, pollMs, cores, pushEvent) {
     pushEvent(m, p, p === "/missing" ? 404 : 200, m === "POST" ? 40 + Math.round(Math.random() * 400) : 0, 120 + Math.round(Math.random() * 900));
   }
 
+  const demoWorkers = Math.max(4, Math.min(64, cores * 2));
   return {
     status: "ok",
     activeConnections: demo.connections,
-    server: { pid: 0, bindAddress: "127.0.0.1", port: 8080, workerCount: cores, acceptDepth: cores, uptimeMs: Date.now() - demo.startedAtMs, startedAtMs: demo.startedAtMs },
+    server: { pid: 0, bindAddress: "127.0.0.1", port: 8080, workerCount: demoWorkers, acceptDepth: Math.min(1024, demoWorkers * 4), uptimeMs: Date.now() - demo.startedAtMs, startedAtMs: demo.startedAtMs },
     process: { cpuTimeMs: demo.cpuTimeMs, workingSetBytes: demo.ws, privateBytes: demo.priv, peakWorkingSetBytes: demo.peakWs, handleCount: demo.handles, threadCount: demo.threads },
     metrics: {
       requests: demo.counters.requests, errorResponses: demo.counters.errorResponses,

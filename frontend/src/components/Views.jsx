@@ -15,6 +15,7 @@ export const ROUTES = [
   { method: "GET", path: "/health", contentType: "application/json", desc: "Liveness probe." },
   { method: "GET", path: "/api/status", contentType: "application/json", desc: "Live counters, process metrics and server info." },
   { method: "GET", path: "/api/events", contentType: "application/json", desc: "Ring buffer of the last 120 handled requests." },
+  { method: "GET", path: "/api/connections", contentType: "application/json", desc: "Snapshot of open TCP sockets with age and byte counters." },
   { method: "POST", path: "/echo", contentType: "application/octet-stream", desc: "Echoes the request body back unchanged (max 1 MiB)." },
   { method: "GET", path: "/", contentType: "text/html", desc: "This console." },
 ];
@@ -161,7 +162,7 @@ export function EventsView({
         <div className="table-wrap">
           <table className="data-table">
             <thead>
-              <tr><th>Time</th><th>Seq</th><th>Method</th><th>Target</th><th>Status</th><th>Req body</th><th>Response</th><th>Handler</th></tr>
+              <tr><th>Time</th><th>Seq</th><th>Method</th><th>Target</th><th>Status</th><th className="num-col">Req body</th><th className="num-col">Response</th><th className="num-col">Handler</th></tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
@@ -187,9 +188,9 @@ export function EventsView({
                       <td><span className={`method-tag method-tag--${e.method}`}>{e.method}</span></td>
                       <td className="mono-cell">{e.target}</td>
                       <td><span className={`status-badge ${statusClass(e.status)}`}>{e.status}</span></td>
-                      <td className="tabular">{e.requestBodyBytes ? fmtBytes(e.requestBodyBytes) : "—"}</td>
-                      <td className="tabular">{fmtBytes(e.responseBytes)}</td>
-                      <td className="tabular muted-text">{e.durationUs != null ? `${(e.durationUs / 1000).toFixed(2)} ms` : "—"}</td>
+                      <td className="tabular num-col">{e.requestBodyBytes ? fmtBytes(e.requestBodyBytes) : "—"}</td>
+                      <td className="tabular num-col">{fmtBytes(e.responseBytes)}</td>
+                      <td className="tabular muted-text num-col">{e.durationUs != null ? `${(e.durationUs / 1000).toFixed(2)} ms` : "—"}</td>
                     </motion.tr>
                   ))}
                 </AnimatePresence>
@@ -214,9 +215,14 @@ const ROUTE_DETAILS = {
     sample: "HTTP/1.1 200 OK · application/json (see Overview for the live values)",
   },
   "/api/events": {
-    behavior: "200 JSON array of the last 120 handled requests, newest first: seq, timestamp, method, target, status, byte counts.",
+    behavior: "200 JSON array of the last 120 handled requests, newest first: seq, timestamp, method, target, status, byte counts, and durationUs.",
     curl: "curl http://127.0.0.1:8080/api/events",
-    sample: "HTTP/1.1 200 OK · {\"status\":\"ok\",\"events\":[{seq,method,target,status,…}]}",
+    sample: "HTTP/1.1 200 OK · {\"status\":\"ok\",\"events\":[{seq,method,target,status,durationUs,…}]}",
+  },
+  "/api/connections": {
+    behavior: "200 JSON list of active keep-alive TCP sockets currently associated with the IOCP completion port, including remote endpoint, ageMs, requestsServed, bytesIn and bytesOut.",
+    curl: "curl http://127.0.0.1:8080/api/connections",
+    sample: "HTTP/1.1 200 OK · {\"status\":\"ok\",\"connections\":[{remoteEndpoint,ageMs,requestsServed,bytesIn,bytesOut}]}",
   },
   "/echo": {
     behavior: "POST only. Echoes the request body verbatim as application/octet-stream (max 1 MiB). Other methods on this path return 405.",
@@ -250,7 +256,7 @@ export function RoutesView({ status, browserTests, onTest, onOpenCustom }) {
         <div className="table-wrap">
           <table className="data-table">
             <thead>
-              <tr><th>Route</th><th>Server hits</th><th>Share</th><th>Content-Type</th><th>Last test</th><th /></tr>
+              <tr><th>Route</th><th className="num-col">Server hits</th><th>Share</th><th>Content-Type</th><th>Last test</th><th /></tr>
             </thead>
             <tbody>
               {ROUTES.map((r) => {
@@ -276,7 +282,7 @@ export function RoutesView({ status, browserTests, onTest, onOpenCustom }) {
                       </span>
                       <div className="muted-text route-desc">{r.desc}</div>
                     </td>
-                    <td className="tabular"><strong>{num(hits)}</strong></td>
+                    <td className="tabular num-col"><strong>{num(hits)}</strong></td>
                     <td>
                       <span className="share-cell">
                         <span className="share-track">
@@ -502,34 +508,51 @@ export function BenchmarkView({ mode, execute, pollNow, announce }) {
         </motion.section>
 
         <div className="bench-results">
-          <motion.div className="bench-kpis" variants={rise}>
-            {[
-              { label: "Throughput", val: <>{num(stats.rps)} <small>req/s</small></>, pct: null },
-              { label: "p50", val: <>{stats.p50.toFixed(1)} <small>ms</small></>, pct: stats.p99 > 0 ? Math.min(100, (stats.p50 / stats.p99) * 100) : 0 },
-              { label: "p95", val: <>{stats.p95.toFixed(1)} <small>ms</small></>, pct: stats.p99 > 0 ? Math.min(100, (stats.p95 / stats.p99) * 100) : 0 },
-              { label: "p99", val: <>{stats.p99.toFixed(1)} <small>ms</small></>, pct: stats.p99 > 0 ? 100 : 0 },
-              { label: "Errors", val: <>{stats.err.toFixed(1)}%</>, pct: null },
-            ].map((item) => (
-              <motion.div
-                key={item.label}
-                className="kpi-card"
-                whileHover={{ y: -2 }}
-                transition={{ type: "spring", stiffness: 320, damping: 24 }}
-              >
-                <span className="kpi-card__label">{item.label}</span>
-                <strong className="kpi-card__val tabular">{item.val}</strong>
-                {item.pct !== null && (
-                  <span className="share-track" style={{ marginTop: 6, width: "100%" }}>
-                    <motion.span
-                      className="share-fill"
-                      animate={{ width: `${item.pct}%` }}
-                      transition={{ type: "spring", stiffness: 140, damping: 24 }}
+          {/* Reference-inspired Indigo Light Bento Hero Row */}
+          <motion.div className="bench-hero-row" variants={rise}>
+            <div className="bento-card bench-hero-white">
+              <span className="kpi-card__label">Live Throughput</span>
+              <strong className="bench-hero-big tabular">{num(stats.rps)} <small>req/s</small></strong>
+              <div className="bench-hero-foot">
+                <span className="delta-pill delta-pill--good tabular">{stats.err.toFixed(1)}% err</span>
+                <span className="panel-tag tabular">{endpoint}</span>
+              </div>
+            </div>
+
+            <div className="bento-card bench-hero-navy">
+              <span className="bench-hero-navy__label">p95 Latency Spotlight</span>
+              <strong className="bench-hero-navy__val tabular">{stats.p95.toFixed(1)}<small> ms</small></strong>
+              <div className="bench-hero-foot">
+                <span className="bench-hero-navy__pill tabular">p50 {stats.p50.toFixed(1)} ms</span>
+                <span className="bench-hero-navy__pill tabular">p99 {stats.p99.toFixed(1)} ms</span>
+              </div>
+            </div>
+
+            <div className="bento-card bench-hero-bars">
+              <div className="panel-head">
+                <div>
+                  <span className="kpi-card__label">Recent Pulse</span>
+                  <div className="bench-pulse-sub tabular">{samples.length} samples</div>
+                </div>
+                <span className="panel-tag tabular">{stateLabel}</span>
+              </div>
+              <div className="bench-mini-bars" aria-hidden="true">
+                {(() => {
+                  const recent = samples.slice(-12);
+                  const max = Math.max(1, ...recent);
+                  const peakIdx = recent.length ? recent.indexOf(Math.max(...recent)) : -1;
+                  return (recent.length ? recent : Array(12).fill(0)).map((v, i) => (
+                    <span
+                      key={i}
+                      className={`bench-mini-bar${i === peakIdx && v > 0 ? " is-peak" : ""}`}
+                      style={{ height: `${recent.length ? Math.max(16, (v / max) * 100) : 20}%` }}
                     />
-                  </span>
-                )}
-              </motion.div>
-            ))}
+                  ));
+                })()}
+              </div>
+            </div>
           </motion.div>
+
           <motion.section className="panel" variants={rise} aria-label="Benchmark latency samples">
             <div className="panel-head">
               <div>
@@ -540,8 +563,10 @@ export function BenchmarkView({ mode, execute, pollNow, announce }) {
                 {mode === "demo" ? "simulated · " : ""}{stateLabel}
               </span>
             </div>
-            <div className="chart-wrap chart-wrap--short">
-              <BenchChart samples={samples} />
+            <div className="chart-well">
+              <div className="chart-wrap chart-wrap--short">
+                <BenchChart samples={samples} />
+              </div>
             </div>
           </motion.section>
         </div>
@@ -837,12 +862,20 @@ export function PerformanceView({ status, history, mode }) {
   const statusEntries = Object.entries(m?.responsesByStatus || {}).sort((a, b) => Number(a[0]) - Number(b[0]));
   const statusTotal = statusEntries.reduce((sum, [, c]) => sum + c, 0) || 1;
 
-  const cards = [
-    ["Peak req/s (window)", Math.round(peak("rps")), ""],
-    ["Avg throughput", `${(avg("bps") / 1024).toFixed(1)} KB/s`, ""],
-    ["Peak connections", Math.round(peak("conn")), ""],
-    ["Errors in window", `${Math.round(avg("eps") * Math.max(1, sliced.length))}`, ""],
-  ];
+  const peakRps = Math.round(peak("rps"));
+  const avgKbps = (avg("bps") / 1024).toFixed(1);
+  const peakConn = Math.round(peak("conn"));
+  const errInWin = Math.round(avg("eps") * Math.max(1, sliced.length));
+  const okCount = statusEntries.filter(([c]) => Number(c) >= 200 && Number(c) < 300).reduce((s, [, n]) => s + n, 0);
+  const err4xxCount = statusEntries.filter(([c]) => Number(c) >= 400 && Number(c) < 500).reduce((s, [, n]) => s + n, 0);
+  const err5xxCount = statusEntries.filter(([c]) => Number(c) >= 500).reduce((s, [, n]) => s + n, 0);
+  const okPct = Math.round((okCount / statusTotal) * 100);
+  const e4Pct = Math.round((err4xxCount / statusTotal) * 100);
+  const e5Pct = Math.round((err5xxCount / statusTotal) * 100);
+
+  const cpuSamples = sliced.slice(-8).map((h) => (Number.isFinite(h.cpu) ? h.cpu : 0));
+  const cpuMax = Math.max(1, ...cpuSamples);
+  const cpuPeakIdx = cpuSamples.length ? cpuSamples.indexOf(Math.max(...cpuSamples)) : -1;
 
   return (
     <motion.div className="view-stack" variants={container} initial="hidden" animate="show">
@@ -862,18 +895,57 @@ export function PerformanceView({ status, history, mode }) {
         </label>
       </ViewHead>
 
-      <motion.div className="bench-kpis perf-cards" variants={rise}>
-        {cards.map(([label, value]) => (
-          <motion.div
-            className="kpi-card"
-            key={label}
-            whileHover={{ y: -2 }}
-            transition={{ type: "spring", stiffness: 320, damping: 24 }}
-          >
-            <span className="kpi-card__label">{label}</span>
-            <strong className="kpi-card__val tabular">{value}</strong>
-          </motion.div>
-        ))}
+      {/* Reference-inspired Sage/Lime/Mist Bento Hero Row */}
+      <motion.div className="perf-hero-row" variants={rise}>
+        <div className="bento-card perf-mist-card">
+          <div className="panel-head">
+            <span className="kpi-card__label">Peak Throughput</span>
+            <span className="perf-lime-pill tabular">{mode === "live" ? "Live" : "Simulated"}</span>
+          </div>
+          <strong className="perf-hero-big tabular">{num(peakRps)} <small>req/s</small></strong>
+          <div className="perf-hero-meta tabular">
+            <span>Avg: <strong>{avgKbps} KB/s</strong></span>
+            <span>Errors: <strong>{errInWin}</strong></span>
+          </div>
+        </div>
+
+        <div className="bento-card perf-activity-card">
+          <div className="panel-head">
+            <div>
+              <span className="kpi-card__label">CPU Activity</span>
+              <div className="perf-activity-val tabular">
+                {cpuSamples.length ? `${cpuSamples[cpuSamples.length - 1].toFixed(1)}%` : "0.0%"}
+              </div>
+            </div>
+            <span className="panel-tag tabular">last {cpuSamples.length || 0}</span>
+          </div>
+          <div className="perf-lime-bars" aria-hidden="true">
+            {(cpuSamples.length ? cpuSamples : Array(8).fill(0)).map((v, i) => {
+              const isPeak = i === cpuPeakIdx && v > 0;
+              return (
+                <div key={i} className="perf-lime-col">
+                  {isPeak && <span className="perf-lime-tip tabular">{v.toFixed(1)}%</span>}
+                  <span
+                    className={`perf-lime-bar${isPeak ? " is-lime" : ""}`}
+                    style={{ height: `${cpuSamples.length ? Math.max(18, (v / cpuMax) * 100) : 22}%` }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="bento-card perf-sage-card">
+          <div className="panel-head">
+            <span className="kpi-card__label" style={{ color: "#1E3A2F" }}>Peak Connections</span>
+            <span className="perf-sage-chip tabular">IOCP</span>
+          </div>
+          <strong className="perf-sage-big tabular">{num(peakConn)}</strong>
+          <div className="perf-hero-meta tabular" style={{ color: "#2D4F41" }}>
+            <span>Open now: <strong>{num(status?.activeConnections ?? 0)}</strong></span>
+            <span>Window: <strong>{sliced.length}</strong></span>
+          </div>
+        </div>
       </motion.div>
 
       <div className="perf-grid">
@@ -893,34 +965,41 @@ export function PerformanceView({ status, history, mode }) {
           <div className="panel-head"><div><h2>Bytes in</h2><p className="panel-sub">Request body bytes per second, derived between polls</p></div></div>
           <div className="chart-well"><TrafficChart history={sliced} metric="bin" /></div>
         </motion.section>
-        <motion.section className="panel" variants={rise} aria-label="Status distribution">
-          <div className="panel-head"><div><h2>Status distribution</h2><p className="panel-sub">Lifetime responses by status code (server counters)</p></div></div>
-          <div className="route-bars">
-            {statusEntries.length ? (
-              <AnimatePresence initial={false}>
-                {statusEntries.map(([code, count]) => (
-                  <motion.div
-                    key={code}
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2, ease: EASE_OUT }}
-                  >
-                    <div className="route-bar__row">
-                      <span className={`status-badge ${statusClass(Number(code))}`}>{code}</span>
-                      <span className="tabular">{num(count)} · {((count / statusTotal) * 100).toFixed(1)}%</span>
-                    </div>
-                    <div className="route-bar__track">
-                      <motion.div
-                        className={`route-bar__fill route-bar__fill--${Number(code) >= 500 ? "err" : Number(code) >= 400 ? "warn" : "ok"}`}
-                        animate={{ width: `${(count / statusTotal) * 100}%` }}
-                        transition={{ type: "spring", stiffness: 120, damping: 26 }}
-                      />
-                    </div>
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            ) : <span className="muted-text">Waiting for telemetry…</span>}
+        <motion.section className="panel perf-span-2" variants={rise} aria-label="Status distribution">
+          <div className="panel-head"><div><h2>Response Mix</h2><p className="panel-sub">Lifetime responses by status class (server counters)</p></div></div>
+          <div className="perf-mix-layout">
+            <div className="perf-bubbles" aria-hidden="true">
+              <div className="perf-bubble perf-bubble--lg tabular"><strong>{okPct}%</strong><span>2xx</span></div>
+              <div className="perf-bubble perf-bubble--md tabular"><strong>{e4Pct}%</strong><span>4xx</span></div>
+              <div className="perf-bubble perf-bubble--sm tabular"><strong>{e5Pct}%</strong><span>5xx</span></div>
+            </div>
+            <div className="route-bars" style={{ flex: 1 }}>
+              {statusEntries.length ? (
+                <AnimatePresence initial={false}>
+                  {statusEntries.map(([code, count]) => (
+                    <motion.div
+                      key={code}
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0 }}
+                      transition={{ duration: 0.2, ease: EASE_OUT }}
+                    >
+                      <div className="route-bar__row">
+                        <span className={`status-badge ${statusClass(Number(code))}`}>{code}</span>
+                        <span className="tabular">{num(count)} · {((count / statusTotal) * 100).toFixed(1)}%</span>
+                      </div>
+                      <div className="route-bar__track">
+                        <motion.div
+                          className={`route-bar__fill route-bar__fill--${Number(code) >= 500 ? "err" : Number(code) >= 400 ? "warn" : "ok"}`}
+                          animate={{ width: `${(count / statusTotal) * 100}%` }}
+                          transition={{ type: "spring", stiffness: 120, damping: 26 }}
+                        />
+                      </div>
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
+              ) : <span className="muted-text">Waiting for telemetry…</span>}
+            </div>
           </div>
         </motion.section>
       </div>

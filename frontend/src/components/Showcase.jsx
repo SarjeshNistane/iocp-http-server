@@ -279,7 +279,6 @@ export function DocsView({ onNav }) {
             key={id}
             type="button"
             className="filter-pill"
-            style={{ minHeight: 44 }}
             whileHover={{ y: -1 }}
             whileTap={{ scale: 0.96 }}
             onClick={() => jump(id)}

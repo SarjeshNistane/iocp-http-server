@@ -14,184 +14,208 @@ const NAV = [
   ["docs", "Docs"],
 ];
 
-// Left module rail: nameplate, view selector with sliding indicator, and the
-// console controls stacked as hardware switches.
-export function Rail({
-  view, onNav, mode, connState, onModePill, pollMs, setPollMs,
-  paused, onTogglePause, onRefresh, refreshing, onFire, onTest,
-  onOpenPalette, onOpenHelp, eventsCount, onStartTour,
+const TOP_NAV = [
+  ["overview", "Overview"],
+  ["events", "Events"],
+  ["routes", "Routes"],
+  ["benchmark", "Load test"],
+  ["performance", "Performance"],
+  ["architecture", "System map"],
+  ["docs", "Docs"],
+];
+
+const RAIL_ICONS = {
+  overview: <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2" /><rect x="14" y="3" width="7" height="7" rx="2" /><rect x="3" y="14" width="7" height="7" rx="2" /><rect x="14" y="14" width="7" height="7" rx="2" /></svg>,
+  project: <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" /></svg>,
+  events: <svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg>,
+  routes: <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="M8.5 6H14a4 4 0 0 1 4 4v5.5" /></svg>,
+  benchmark: <svg viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 10-12h-7l0-8z" /></svg>,
+  performance: <svg viewBox="0 0 24 24"><path d="M4 19h16M7 16V9M12 16V5M17 16v-4" /></svg>,
+  architecture: <svg viewBox="0 0 24 24"><rect x="3" y="4" width="6" height="6" rx="1.5" /><rect x="15" y="14" width="6" height="6" rx="1.5" /><path d="M9 7h4a2 2 0 0 1 2 2v5" /></svg>,
+  docs: <svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z" /><path d="M15 3v4h4M9 12h6M9 16h4" /></svg>,
+};
+
+// Floating Light-Mode Bento Top Bar
+export function TopBar({
+  view, onNav, mode, connState, onModePill, onRefresh, refreshing,
+  onTest, onOpenPalette, eventsCount,
 }) {
   const pillState = mode === "checking" ? "checking" : mode === "demo" ? "demo" : connState === "reconnecting" ? "reconnecting" : "live";
   const pillText =
-    pillState === "checking" ? "Probing backend" :
-    pillState === "demo" ? "DEMO · simulated" :
-    pillState === "reconnecting" ? "Reconnecting…" : "LIVE · C++ backend";
+    pillState === "checking" ? "Probing…" :
+    pillState === "demo" ? "Demo · Simulated" :
+    pillState === "reconnecting" ? "Reconnecting" : "Live Backend";
 
   return (
-    <aside className="rail" aria-label="Console controls">
-      <div className="nameplate">
-        <span className="brandmark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M4 20V10M9.3 20V4M14.7 20v-8M20 20V7" strokeWidth="2.4" strokeLinecap="square" /></svg>
-        </span>
-        <div className="nameplate__copy">
-          <strong>IOCP·8080</strong>
-          <small>HTTP/1.1 SERVER UNIT</small>
-        </div>
-        <motion.span
-          className={`power-led power-led--${pillState}`}
-          aria-hidden="true"
-          animate={
-            pillState === "live"
-              ? { opacity: [1, 0.55, 1], scale: [1, 1.12, 1] }
-              : pillState === "checking" || pillState === "reconnecting"
-              ? { opacity: [0.35, 1, 0.35] }
-              : { opacity: 0.85, scale: 1 }
-          }
-          transition={
-            pillState === "live"
-              ? { duration: 2.6, repeat: Infinity, ease: "easeInOut" }
-              : pillState === "checking" || pillState === "reconnecting"
-              ? { duration: 1.1, repeat: Infinity, ease: "easeInOut" }
-              : { duration: 0.2 }
-          }
-        />
+    <header className="topbar" aria-label="Primary navigation">
+      <div className="topbar__left">
+        <button className="brand-pill" type="button" onClick={() => onNav("overview")}>
+          <span className="brand-pill__mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M5 19V11M10 19V5M15 19v-6M20 19V8" strokeWidth="2.4" strokeLinecap="round" /></svg>
+          </span>
+          <span className="brand-pill__text">
+            <strong>IOCP·8080</strong>
+            <small>HTTP/1.1 Server</small>
+          </span>
+        </button>
+
+        <nav className="top-nav" aria-label="Main views">
+          {TOP_NAV.map(([key, label]) => {
+            const active = view === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                className={`top-nav__pill${active ? " is-active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onNav(key)}
+              >
+                {active && (
+                  <motion.span
+                    className="top-nav__bg"
+                    layoutId="top-nav-pill"
+                    transition={{ type: "spring", stiffness: 460, damping: 38 }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="top-nav__label">{label}</span>
+                {key === "events" && <span className="top-nav__count tabular">{eventsCount}</span>}
+              </button>
+            );
+          })}
+        </nav>
       </div>
 
-      <nav className="rail-nav" aria-label="Console views">
-        {NAV.map(([key, label]) => {
-          const active = view === key;
-          return (
-            <motion.button
-              key={key}
-              type="button"
-              className={`rail-nav__link${active ? " is-active" : ""}`}
-              aria-current={active ? "page" : undefined}
-              whileHover={{ x: 2 }}
-              whileTap={{ scale: 0.985 }}
-              transition={{ type: "spring", stiffness: 420, damping: 32 }}
-              onClick={() => onNav(key)}
-            >
-              {active && (
-                <motion.span
-                  className="rail-nav__indicator"
-                  layoutId="rail-pill"
-                  transition={{ type: "spring", stiffness: 480, damping: 40 }}
-                  aria-hidden="true"
-                />
-              )}
-              <span className={`rail-nav__led${active ? " is-on" : ""}`} aria-hidden="true" />
-              <span className="rail-nav__label">{label}</span>
-              {key === "events" && <span className="nav-badge tabular">{eventsCount}</span>}
-              {key === "routes" && <span className="nav-badge tabular">5</span>}
-            </motion.button>
-          );
-        })}
-      </nav>
+      <div className="topbar__right">
+        <button
+          className="search-trigger"
+          type="button"
+          onClick={onOpenPalette}
+          aria-label="Open command palette (Ctrl+K)"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="M12.5 12.5L17 17" /></svg>
+          <span>Search commands…</span>
+          <kbd className="kbd">⌘K</kbd>
+        </button>
 
-      <div className="rail-controls">
-        <motion.button
-          className="mode-pill"
+        <button
+          className="mode-chip"
           type="button"
           data-mode={pillState}
-          whileHover={{ y: -1 }}
-          whileTap={{ scale: 0.97 }}
-          transition={{ type: "spring", stiffness: 420, damping: 30 }}
           onClick={onModePill}
-          aria-label={`Data mode: ${pillText}. Activate to ${mode === "live" ? "switch to demo" : "retry the live backend or switch to demo"}.`}
+          aria-label={`Data mode: ${pillText}. Click to switch mode.`}
           title="Live backend vs simulated demo data"
         >
-          <span className="mode-pill__dot" aria-hidden="true" />
-          <span className="mode-pill__text">{pillText}</span>
-        </motion.button>
+          <span className="mode-chip__dot" aria-hidden="true" />
+          <span>{pillText}</span>
+        </button>
 
-        <label className="poll-select-wrap">
-          <span className="poll-select__label">Poll</span>
-          <select className="poll-select" value={pollMs} onChange={(e) => setPollMs(Number(e.target.value))} aria-label="Poll interval">
-            <option value={1000}>1s</option>
-            <option value={2000}>2s</option>
-            <option value={5000}>5s</option>
-          </select>
-        </label>
-
-        <motion.button
-          className="ghost-btn rail-btn"
+        <button
+          className={`circle-btn${refreshing ? " is-refreshing" : ""}`}
           type="button"
-          whileTap={{ scale: 0.97 }}
-          aria-pressed={paused}
-          onClick={onTogglePause}
+          onClick={onRefresh}
+          aria-label="Poll now"
+          title="Poll now"
         >
-          {paused ? "Resume polling" : "Pause polling"}
-        </motion.button>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 9a6 6 0 0 0-10.2-3.8L4 7M4 4v3h3M4 11a6 6 0 0 0 10.2 3.8L16 13m0 3v-3h-3" /></svg>
+        </button>
 
-        <div className="rail-btn-row">
-          <motion.button
-            className={`icon-button${refreshing ? " is-refreshing" : ""}`}
-            type="button"
-            style={{ minWidth: 44, minHeight: 44 }}
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.94 }}
-            onClick={onRefresh}
-            aria-label="Poll now"
-            title="Poll now"
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 9a6 6 0 0 0-10.2-3.8L4 7M4 4v3h3M4 11a6 6 0 0 0 10.2 3.8L16 13m0 3v-3h-3" /></svg>
-          </motion.button>
-          <motion.button
-            className="icon-button"
-            type="button"
-            style={{ minWidth: 44, minHeight: 44 }}
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.94 }}
-            onClick={onOpenPalette}
-            aria-label="Open command palette (Ctrl+K)"
-            title="Command palette (Ctrl+K)"
-          >
-            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" /><path d="M12.5 12.5L17 17" /></svg>
-          </motion.button>
-          <motion.button
-            className="icon-button"
-            type="button"
-            style={{ minWidth: 44, minHeight: 44 }}
-            whileHover={{ y: -1 }}
-            whileTap={{ scale: 0.94 }}
-            onClick={onOpenHelp}
-            aria-label="Help and glossary"
-            title="Help and glossary"
-          >
-            <span className="help-glyph" aria-hidden="true">?</span>
-          </motion.button>
-        </div>
-
-        <motion.button
-          className="ghost-btn rail-btn"
+        <button
+          className="circle-btn circle-btn--accent"
           type="button"
-          whileTap={{ scale: 0.97 }}
-          onClick={() => onFire(25, false)}
-          title="Sends 25 clean hits (GET /health and POST /echo), no error probes"
-        >
-          Fire 25 test hits
-        </motion.button>
-        <motion.button
-          className="primary-btn rail-btn"
-          type="button"
-          whileHover={{ y: -1 }}
-          whileTap={{ scale: 0.97 }}
           onClick={onTest}
+          aria-label="Test route"
+          title="Open request tester"
         >
-          Test route
-        </motion.button>
-        <motion.button
-          className="ghost-btn rail-btn tour-btn"
-          type="button"
-          whileTap={{ scale: 0.97 }}
-          onClick={onStartTour}
-          title="Walk through the project step by step"
-        >
-          Start guided tour
-        </motion.button>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" strokeWidth="2.2" /></svg>
+        </button>
       </div>
+    </header>
+  );
+}
+
+// Slim Left Circular Icon Rail
+export function IconRail({
+  view, onNav, pollMs, setPollMs, paused, onTogglePause,
+  onOpenHelp, eventsCount, onStartTour,
+}) {
+  return (
+    <aside className="icon-rail" aria-label="Console navigation rail">
+      {NAV.map(([key, label]) => {
+        const active = view === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            className={`rail-dot-btn${active ? " is-active" : ""}`}
+            aria-current={active ? "page" : undefined}
+            aria-label={label}
+            title={label}
+            onClick={() => onNav(key)}
+          >
+            {RAIL_ICONS[key]}
+            {key === "events" && eventsCount > 0 && (
+              <span className="rail-dot-btn__badge tabular">{eventsCount > 99 ? "99+" : eventsCount}</span>
+            )}
+          </button>
+        );
+      })}
+
+      <span className="rail-divider" aria-hidden="true" />
+
+      <select
+        className="rail-select-mini tabular"
+        value={pollMs}
+        onChange={(e) => setPollMs(Number(e.target.value))}
+        aria-label="Poll interval"
+        title="Poll interval"
+      >
+        <option value={1000}>1s</option>
+        <option value={2000}>2s</option>
+        <option value={5000}>5s</option>
+      </select>
+
+      <button
+        type="button"
+        className={`rail-dot-btn${paused ? " is-active" : ""}`}
+        aria-pressed={paused}
+        aria-label={paused ? "Resume polling" : "Pause polling"}
+        title={paused ? "Resume polling" : "Pause polling"}
+        onClick={onTogglePause}
+      >
+        {paused ? (
+          <svg viewBox="0 0 24 24"><path d="M8 5l11 7-11 7V5z" /></svg>
+        ) : (
+          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+        )}
+      </button>
+
+      <button
+        type="button"
+        className="rail-dot-btn"
+        aria-label="Start guided tour"
+        title="Start guided tour"
+        onClick={onStartTour}
+      >
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M10 9l5 3-5 3V9z" /></svg>
+      </button>
+
+      <button
+        type="button"
+        className="rail-dot-btn"
+        aria-label="Help and glossary"
+        title="Help and glossary"
+        onClick={onOpenHelp}
+      >
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 0 1 4.9.8c0 1.6-2.4 2.1-2.4 3.5M12 17h.01" /></svg>
+      </button>
     </aside>
   );
+}
+
+// Left module rail: kept as export alias for compatibility.
+export function Rail(props) {
+  return <IconRail {...props} />;
 }
 
 function useFocusTrap(containerRef, active, onEscape) {
@@ -297,7 +321,6 @@ export function TesterDrawer({ open, preset, onClose, execute, onTestComplete, o
                       className={`mini-pill${isActive ? " is-active" : ""}`}
                       type="button"
                       aria-pressed={isActive}
-                      style={isActive ? { borderColor: "var(--accent, #2563eb)", fontWeight: 600 } : undefined}
                       whileHover={{ y: -1 }}
                       whileTap={{ scale: 0.95 }}
                       transition={{ type: "spring", stiffness: 450, damping: 28 }}
