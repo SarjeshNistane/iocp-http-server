@@ -469,11 +469,14 @@ export function BenchmarkView({ mode, execute, pollNow, announce }) {
           <div className="form-group">
             <label>Total requests: <strong className="tabular">{total}</strong></label>
             <div className="filter-pills">
-              {[50, 100, 250, 500].map((n) => (
+              {[50, 100, 250, 500, 1000].map((n) => (
                 <button key={n} type="button" className={`filter-pill${total === n ? " is-active" : ""}`} aria-pressed={total === n} onClick={() => setTotal(n)}>{n}</button>
               ))}
             </div>
           </div>
+          <p className="panel-sub" style={{ marginTop: "-4px", fontSize: "0.78rem", lineHeight: 1.4 }}>
+            Idle browser tabs normally keep only 3–6 sockets open. Use <strong>Run burst</strong> above for live demand, or run <code>python tests/benchmark_suite.py</code> locally for 64+ raw TCP connections.
+          </p>
           <AnimatePresence initial={false}>
             {isPost && (
               <motion.div
