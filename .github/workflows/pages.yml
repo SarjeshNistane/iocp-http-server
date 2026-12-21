@@ -39,6 +39,8 @@ jobs:
 
       - name: Build frontend into web/
         working-directory: frontend
+        env:
+          VITE_BACKEND_URL: https://iocp-http-server.onrender.com
         run: |
           npm ci
           npm run build
