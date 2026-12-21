@@ -614,7 +614,7 @@ int main(int argc, char** argv)
              << ",\"server\":{\"engine\":\"linux-epoll\",\"pid\":" << ::getpid()
              << ",\"bindAddress\":\"" << json_escape(bind_address)
              << "\",\"port\":" << port
-             << ",\"workerCount\":1,\"acceptDepth\":1"
+             << ",\"workerCount\":" << exec_snap.worker_count << ",\"acceptDepth\":1"
              << ",\"uptimeMs\":" << uptime
              << ",\"startedAtMs\":" << start_unix
              << "},\"process\":{\"cpuTimeMs\":" << proc.cpu_time_ms
