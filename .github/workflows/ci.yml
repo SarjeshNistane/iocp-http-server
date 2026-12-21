@@ -65,3 +65,19 @@ jobs:
         run: |
           npm ci
           npm run build
+
+  linux-epoll:
+    name: Linux · epoll · build + CTest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (CMake, GCC)
+        run: cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build (Release)
+        run: cmake --build build-linux -j
+
+      - name: Run portable tests (CTest)
+        run: ctest --test-dir build-linux --output-on-failure

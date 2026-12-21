@@ -2,12 +2,30 @@
 // that simulates the same payloads when no backend is reachable (GitHub Pages).
 // Demo values are always labelled simulated in the UI.
 
+// Optional remote C++ backend URL (e.g., Render Linux epoll deployment).
+// Priority: ?backend=https://... URL parameter -> VITE_BACKEND_URL env var -> same-origin ("").
+export function getBackendBase() {
+  try {
+    const param = new URLSearchParams(window.location.search).get("backend");
+    if (param && /^https?:\/\//i.test(param)) {
+      return param.replace(/\/+$/, "");
+    }
+  } catch { /* ignore */ }
+  const envUrl = import.meta.env?.VITE_BACKEND_URL;
+  if (typeof envUrl === "string" && /^https?:\/\//i.test(envUrl)) {
+    return envUrl.replace(/\/+$/, "");
+  }
+  return "";
+}
+
 export async function realRequest(method, path, body = null) {
+  const base = getBackendBase();
+  const url = path.startsWith("/") ? `${base}${path}` : path;
   const started = performance.now();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 4500);
   try {
-    const res = await fetch(path, {
+    const res = await fetch(url, {
       method,
       body: method === "POST" ? (body ?? "") : undefined,
       cache: "no-store",
